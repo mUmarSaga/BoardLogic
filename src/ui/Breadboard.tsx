@@ -17,6 +17,18 @@ const RAILS = [
   { y: 19.5, sign: '+' }, { y: 20.5, sign: '−' }, // bottom pair
 ]
 
+export type Pt = { x: number; y: number }
+const TERM_Y = Array.from({ length: 10 }, (_, r) => rowY(r))
+
+// Snap a world point to the hole under it (every hole sits on an integer x), or null if none.
+export function holeAt(p: Pt): Pt | null {
+  const y = [...TERM_Y, ...RAILS.map((r) => r.y)].find((y) => Math.abs(p.y - y) < 0.5)
+  if (y === undefined) return null
+  const x = Math.round(p.x)
+  const ok = TERM_Y.includes(y) ? x >= colX(0) && x <= colX(COLS - 1) : RAIL_X.includes(x)
+  return ok ? { x, y } : null
+}
+
 const HOLE = 0.52
 const hole = (x: number, y: number, key: string) => (
   <rect key={key} x={x - HOLE / 2} y={y - HOLE / 2} width={HOLE} height={HOLE} rx={0.1} fill="#2a2925" />
