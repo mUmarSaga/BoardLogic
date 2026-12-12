@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Breadboard, BOARD_W, BOARD_H, holeAt, type Pt } from './ui/Breadboard'
+import type { DipPart } from './parts/DipPart'
+import { DipSwitch } from './parts/DipSwitch'
 
 // Camera: screen = world * k + (x, y). World units are breadboard pitches (0.1").
 type View = { x: number; y: number; k: number }
@@ -56,6 +58,9 @@ export default function App() {
   const [tool, setTool] = useState<string | null>(null) // selected wire color
   const [path, setPath] = useState<Pt[]>([]) // wire being placed: start hole + bends so far
   const [mouse, setMouse] = useState<Pt>({ x: 0, y: 0 }) // cursor in world units
+  const [parts, setParts] = useState<DipPart[]>([])
+  // Part following the cursor, waiting to be dropped. fromX = where it was picked up from (Esc puts it back).
+  const [held, setHeld] = useState<{ part: DipPart; fromX?: number } | null>(null)
   const pan = useRef<{ x: number; y: number } | null>(null)
 
   // React registers wheel listeners as passive, so preventDefault needs a native listener.
@@ -76,12 +81,19 @@ export default function App() {
   // Esc: drop the half-placed wire, then put the wire tool away. Backspace: undo the last bend.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && held) {
+        if (held.fromX !== undefined) {
+          held.part.x = held.fromX
+          setParts((ps) => [...ps, held.part])
+        }
+        return setHeld(null)
+      }
       if (e.key === 'Escape') path.length ? setPath([]) : setTool(null)
       if (e.key === 'Backspace' && path.length > 1) setPath(path.slice(0, -1))
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [path])
+  }, [path, held])
 
   const toWorld = (e: React.PointerEvent): Pt => ({ x: (e.clientX - view.x) / view.k, y: (e.clientY - view.y) / view.k })
   const last = path[path.length - 1]
@@ -89,8 +101,30 @@ export default function App() {
   const next = last ? orth(last, mouse) : mouse
   const hole = holeAt(next)
   const hover = tool && hole && same(hole, next) ? hole : null
-  // A breadboard hole takes exactly one lead.
-  const free = (p: Pt) => !wires.some((w) => same(w.pts[0], p) || same(w.pts[w.pts.length - 1], p))
+  // A breadboard hole takes exactly one lead: a wire end or a part pin.
+  const free = (p: Pt) =>
+    !wires.some((w) => same(w.pts[0], p) || same(w.pts[w.pts.length - 1], p)) &&
+    !parts.some((part) => part.pins().some((q) => same(q, p)))
+  const fits = (part: DipPart) => part.pins().every((p) => same(holeAt(p) ?? { x: NaN, y: 0 }, p) && free(p))
+  const refresh = () => setParts((ps) => [...ps]) // parts mutate themselves (toggles); re-render
+
+  const drawPart = (part: DipPart, i: number) => (
+    <g
+      key={i}
+      transform={`translate(${part.x} ${part.y})`}
+      className="cursor-grab"
+      pointerEvents={tool || held ? 'none' : undefined}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return
+        e.stopPropagation() // pick it up instead of panning
+        setParts((ps) => ps.filter((q) => q !== part))
+        setHeld({ part, fromX: part.x })
+      }}
+      onContextMenu={(e) => { e.preventDefault(); setParts((ps) => ps.filter((q) => q !== part)) }}
+    >
+      {part.body(refresh)}
+    </g>
+  )
   const finish = (end: Pt) => {
     if (!tool || !path.length || same(path[0], end) || !free(end)) return
     setWires((ws) => [...ws, { pts: [...path, end], color: tool }])
@@ -112,6 +146,10 @@ export default function App() {
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.currentTarget.setPointerCapture(e.pointerId)
+        if (held) {
+          if (fits(held.part)) { setParts((ps) => [...ps, held.part]); setHeld(null) }
+          return
+        }
         const p = toWorld(e)
         const h = tool ? holeAt(p) : null
         if (last) {
@@ -126,7 +164,9 @@ export default function App() {
         else pan.current = { x: e.clientX, y: e.clientY }
       }}
       onPointerMove={(e) => {
-        setMouse(toWorld(e))
+        const w = toWorld(e)
+        setMouse(w)
+        if (held) held.part.x = Math.round(w.x - (held.part.pinsPerSide - 1) / 2) // snap: pins on columns, across the ravine
         const p = pan.current
         if (!p) return
         setView((v) => ({ ...v, x: v.x + e.clientX - p.x, y: v.y + e.clientY - p.y }))
@@ -134,6 +174,8 @@ export default function App() {
       }}
       onPointerUp={(e) => {
         pan.current = null
+        // Moving an existing part is a drag: drop on release (a plain click just puts it back where it was).
+        if (held?.fromX !== undefined && fits(held.part)) { setParts((ps) => [...ps, held.part]); setHeld(null); return }
         const h = holeAt(toWorld(e))
         if (h && path.length === 1 && !same(h, path[0])) finish(h) // end of a drag
       }}
@@ -144,6 +186,8 @@ export default function App() {
           {wires.map((w, i) => (
             <WireView key={i} {...w} onDelete={() => setWires((ws) => ws.filter((_, j) => j !== i))} />
           ))}
+          {parts.map(drawPart)}
+          {held && <g opacity={fits(held.part) ? 0.75 : 0.3}>{drawPart(held.part, -1)}</g>}
           {hover && <circle cx={hover.x} cy={hover.y} r={0.45} fill="none" stroke={tool!} strokeWidth={0.12} pointerEvents="none" />}
           {last && tool && <WireView pts={[...path, next]} color={tool} ghost />}
         </g>
@@ -154,7 +198,7 @@ export default function App() {
       </div>
 
       <div
-        className="fixed left-4 top-14 flex w-28 flex-col gap-3 rounded-xl bg-black/40 p-3 text-xs text-slate-300 backdrop-blur"
+        className="fixed left-4 top-14 flex w-36 flex-col gap-3 rounded-xl bg-black/40 p-3 text-xs text-slate-300 backdrop-blur"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <div className="font-medium uppercase tracking-wider text-slate-400">Wires</div>
@@ -172,6 +216,24 @@ export default function App() {
         <div className="leading-snug text-slate-500">
           {tool ? 'Click a hole to start, click anywhere to bend, double-click a hole to plug in. ⌫ undo bend, Esc stop.' : 'Pick a color.'}
           <br />Right-click a wire to delete.
+        </div>
+
+        <div className="mt-1 font-medium uppercase tracking-wider text-slate-400">Parts</div>
+        {([1, 2, 4, 8] as const).map((n) => (
+          <button
+            key={n}
+            className="rounded-md bg-white/5 px-2 py-1 text-left hover:bg-white/10"
+            onClick={() => {
+              const part = new DipSwitch(n)
+              part.x = Math.round(mouse.x - (n - 1) / 2)
+              setHeld({ part }); setTool(null); setPath([])
+            }}
+          >
+            DIP Switch ×{n}
+          </button>
+        ))}
+        <div className="leading-snug text-slate-500">
+          Click to drop across the ravine. Drag a part to move it, right-click to delete. Click a toggle to flip it.
         </div>
       </div>
 
