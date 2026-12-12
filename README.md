@@ -5,28 +5,29 @@
 [![React](https://img.shields.io/badge/UI-React%20%2B%20Canvas-61DAFB.svg)](https://react.dev/)
 [![Course](https://img.shields.io/badge/Course-Data%20Structures%20%26%20Algorithms-emerald.svg)](#data-structures--algorithms-architecture)
 
-**BoardLogic** is an interactive digital logic design simulator centered around **2D/3D breadboard prototyping**, **74xx-series DIP Integrated Circuits**, and **automatic Breadboard-to-Schematic netlist synthesis** — powered entirely by custom-built Data Structures & Algorithms.
+**BoardLogic** is an interactive 2D digital logic design simulator centered around **multi-breadboard prototyping**, **Ben Eater SAP-1 compatible 74LS-series DIP ICs**, and **automatic Breadboard-to-Schematic netlist synthesis** — powered entirely by custom-built Data Structures & Algorithms.
 
-Inspired by tools like *CRUMB* and *Proteus (Digital Mode)*, BoardLogic bridges the gap between hands-on physical breadboard wiring and clean logical gate schematics directly in the browser.
+Inspired by tools like *CRUMB*, *Proteus (Digital Mode)*, and **Ben Eater's 8-Bit Breadboard Computer (SAP-1)**, BoardLogic bridges the gap between hands-on multi-breadboard wiring and clean logical gate schematics directly in the browser.
 
 ---
 
 ## ✨ Key Features
 
-- **Interactive Virtual Breadboard (2D / 3D Visualization)**  
-  Plug realistic **74xx-series DIP IC chips**, toggle switches, clock oscillators, resistors/jumpers, glowing LEDs, and 7-segment displays directly into breadboard tie-strips and power rails (`VCC` / `GND`).
+- **Infinite Multi-Breadboard 2D Canvas**  
+  Spawn, snap, arrange, and **duplicate entire wired breadboards** on a smooth pan-and-zoom canvas — making modular multi-board builds (like Registers, ALU, Clock, and 8-bit W-Bus stacks) fast and intuitive.
+- **Modular Single-File IC Architecture (`1 IC = 1 File`)**  
+  Every DIP chip lives in its own standalone file (`src/ics/<chip>.ts`) declaring its pinout, pin directions (`INPUT | OUTPUT | BIDIRECTIONAL | VCC | GND`), optional internal latch/memory state, and pure logic evaluation function.
 - **Automatic Breadboard → Schematic Synthesis**  
   Converts physical jumper wires and breadboard rows into an electrical netlist and automatically lays out a clean, hierarchical left-to-right logic schematic in real time.
-- **Discrete-Event Digital Signal Simulation**  
-  Simulates `HIGH (1)`, `LOW (0)`, `FLOATING (Z)`, and `SHORT / CONTENTION (E)` signal states simultaneously across both the Breadboard and Schematic views with realistic nanosecond gate propagation delays.
+- **Discrete-Event Tri-State Digital Simulation**  
+  Simulates `HIGH (1)`, `LOW (0)`, `WEAK PULL-UP/DOWN`, `HIGH-Z / TRI-STATE (Z)`, and `SHORT / CONTENTION (E)` states simultaneously across Breadboard and Schematic views with nanosecond gate propagation delays.
+- **Discrete Passives Without Analog SPICE Bloat**  
+  - **Fixed Resistors:** Provide weak pull-up/pull-down logic levels and graph-verified series current protection for LEDs (`⚠️ Overcurrent` detection if omitted).
+  - **Variable Resistor (Potentiometer):** Interactive `0%–100%` knob that dynamically scales the `NE555` timer's event-queue frequency (`Hz`).
 - **Short-Circuit & Combinational Loop Detection**  
-  Instantly detects and highlights illegal `VCC`-to-`GND` shorts, bus contention, and unstable combinational feedback loops before components "burn."
-- **Boolean Expression → Circuit Generator**  
-  Type a Boolean formula such as `Y = (A & B) | (!C ^ D)` to parse an Abstract Syntax Tree and automatically synthesize its logic gate schematic and truth table.
-- **Live Logic Analyzer & Timing Waveforms**  
-  Inspect multi-channel digital clock waveforms and signal transitions over a sliding time window, alongside live DSA queue/stack visualizers.
-- **Time-Travel Undo / Redo & Circuit Persistence**  
-  Full action history (`Ctrl+Z` / `Ctrl+Y`) and portable `.json` circuit export/import.
+  Instantly detects and highlights illegal `VCC`-to-`GND` shorts, shared-bus contention, and unstable combinational feedback loops.
+- **Boolean Expression → Circuit Generator, Waveforms & Undo/Redo**  
+  Synthesize gates from Boolean formulas (`Y = (A & B) | !C`), view sliding-window clock waveforms, and step through full `Ctrl+Z` / `Ctrl+Y` command history + `.json` save/load.
 
 ---
 
@@ -61,22 +62,50 @@ Every core subsystem in **BoardLogic** is driven by custom generic OOP data stru
 
 ---
 
-## 🔌 Supported Hardware & 74xx IC Catalog
+## 🔌 Supported Hardware & Ben Eater SAP-1 IC Catalog
+
+BoardLogic's component kit is scoped specifically around building modular digital circuits up to a complete **Ben Eater SAP-1 8-Bit Breadboard CPU**:
 
 | Category | Component / IC | Description |
 | :--- | :--- | :--- |
-| **Logic ICs (14-Pin DIP)** | `74HC04` | Hex Inverter (`6x NOT` gates) |
-| | `74HC08` | Quad 2-Input `AND` Gate |
-| | `74HC32` | Quad 2-Input `OR` Gate |
-| | `74HC86` | Quad 2-Input `XOR` Gate |
-| | `74HC00` | Quad 2-Input `NAND` Gate |
-| | `74HC02` | Quad 2-Input `NOR` Gate |
-| **Inputs & Clocking** | Toggle / DIP Switch Bank | Interactive `HIGH` / `LOW` logic inputs |
-| | Push Button | Momentary logic pulse input |
-| | Programmable Clock | Adjustable Hz square-wave clock generator |
-| **Outputs & Displays** | Monochromatic & RGB LEDs | Real-time glowing logic state indicators |
-| | 7-Segment Display (+ `7447` BCD) | Hex / BCD numeric readout |
-| | Logic Probe | Pin-level `0 / 1 / Z / SHORT` state inspector |
+| **Basic Logic Gates** | `74LS04` | Hex Inverter (`6× NOT`) |
+| | `74LS08` | Quad 2-Input `AND` Gate |
+| | `74LS32` | Quad 2-Input `OR` Gate |
+| | `74LS86` | Quad 2-Input `XOR` Gate (ALU Add/Subtract control) |
+| | `74LS00` | Quad 2-Input `NAND` Gate |
+| **SAP-1 CPU Building Blocks** | `NE555` | Digital Astable/Monostable Timer IC (paired with Variable Resistor) |
+| | `74LS173` | 4-Bit D-Type Register with Tri-State Outputs (`Reg A`, `Reg B`, `IR`, `MAR`) |
+| | `74LS245` | Octal Bus Transceiver with Tri-State `HIGH-Z` Outputs (`8-Bit W-Bus`) |
+| | `74LS283` | 4-Bit Binary Full Adder with Fast Carry (`8-Bit ALU`) |
+| | `74LS161` | 4-Bit Synchronous Binary Counter (`Program Counter`) |
+| | `74LS157` | Quad 2-to-1 Data Selector / Multiplexer (`Run/Prog` mode select) |
+| | `74LS189` | 64-Bit (`16×4`) Random Access Memory with Inverted Outputs (`SAP-1 RAM`) |
+| | `AT28C16` | `2K×8` Programmable EEPROM (loadable hex/JSON for Microcode & 7-Seg Decoder) |
+| **Passives & Inputs** | Fixed Resistors (`220Ω`, `1kΩ`, `10kΩ`) | Weak pull-up / pull-down nets & LED series current-limiting check |
+| | Variable Resistor (Potentiometer) | Interactive `0–100%` wiper controlling `NE555` clock tick rate |
+| | DIP Switches & Push Buttons | Static bit programming & manual single-step clock pulses |
+| **Outputs & Displays** | LEDs (Red, Green, Yellow, Blue) | Pin/Bus logic indicators with series-resistor overcurrent warning |
+| | 7-Segment Display | Multiplexed / BCD numeric output display |
+
+---
+
+## 🧩 Single-File IC Plugin Design (`src/ics/`)
+
+Adding any new digital IC requires **zero changes to the simulator or canvas engine** — just drop one self-contained TypeScript file into `src/ics/`:
+
+- **Pin Metadata:** Pin number, datasheet label (`1A`, `OE̅`, `CLK`, `VCC`, `GND`), and role (`INPUT | OUTPUT | BIDIRECTIONAL | VCC | GND`).
+- **Power Enforcement:** Outputs automatically float (`Z`) if `VCC` and `GND` pins are not powered.
+- **Optional Internal State:** Stateless gates remain pure functions; sequential chips (`74LS173`, `74LS161`, `74LS189`, `AT28C16`) encapsulate their own latch/RAM data and clock-edge detection.
+- **Evaluation Contract:** `evaluate(pinInputs, internalState) => pinOutputs` returning `0 | 1 | 'Z'` plus propagation delay (`ns`).
+
+---
+
+## 🗺️ Development Roadmap
+
+1. **Phase 1 — Infinite Multi-Breadboard 2D Canvas:** Smooth pan/zoom workspace where multiple breadboards can be spawned, snapped vertically/horizontally, moved, and duplicated.
+2. **Phase 2 — Custom `src/dsa/` Core & Breadboard Wiring + Single-File ICs:** Generic OOP DSA classes + unit tests, jumper wire routing, passive components, DIP IC placement, Union-Find netlist extraction, and Min-Heap discrete-event simulation.
+3. **Phase 3 — Auto-Schematic Synthesis:** Kahn's Topological Sort layout engine converting breadboard netlists into an interactive layered schematic view.
+4. **Phase 4 — DSA Inspector, Waveforms & SAP-1 Presets:** Live visualizers for Union-Find nets / Min-Heap events / Undo-Redo stacks, Ring-Buffer logic analyzer waveforms, Boolean formula parser, and loadable SAP-1 module presets.
 
 ---
 
@@ -93,15 +122,22 @@ BoardLogic/
 │   │   ├── Graph.ts          # Directed Adjacency-List Graph + BFS & Kahn's Sort
 │   │   ├── ExpressionTree.ts # Shunting-Yard parser & Boolean AST
 │   │   └── CircularBuffer.ts # Fixed-capacity Ring Buffer for waveform history
+│   ├── ics/                  # Single-file IC definitions (1 file = 1 complete IC)
+│   │   ├── types.ts          # ICDefinition interface & pin state types
+│   │   ├── 74LS04.ts         # Hex NOT
+│   │   ├── 74LS08.ts         # Quad AND
+│   │   ├── 74LS173.ts        # 4-Bit D-Register (Tri-state)
+│   │   ├── 74LS245.ts        # 8-Bit Bus Transceiver
+│   │   ├── 74LS283.ts        # 4-Bit Full Adder
+│   │   └── ...               # NE555, 74LS161, 74LS189, AT28C16, etc.
 │   ├── engine/               # Circuit extraction, layout & discrete-event simulator
 │   │   ├── NetlistExtractor.ts
 │   │   ├── SchematicLayout.ts
 │   │   ├── EventSimulator.ts
 │   │   └── TruthTableGen.ts
-│   ├── catalog/              # 74xx DIP IC pinout definitions & gate truth models
-│   ├── ui/                   # Interactive 2D/3D Breadboard, Schematic Canvas & Panels
-│   └── utils/                # Undo/Redo Command Manager & JSON Save/Load
-├── tests/                    # Unit tests for DSA classes & simulation accuracy
+│   ├── ui/                   # Multi-Breadboard 2D Canvas, Schematic View & DSA Panels
+│   └── utils/                # Dual-Stack Undo/Redo Manager & JSON Save/Load
+├── tests/                    # Unit tests for DSA classes & IC truth/timing accuracy
 ├── LICENSE
 └── README.md
 ```
@@ -111,8 +147,8 @@ BoardLogic/
 ## 🛠️ Tech Stack
 
 - **Core Language:** TypeScript (Strict OOP & Generics)
-- **UI & Visualization:** React, HTML5 Canvas / SVG, Three.js / WebGL (3D Breadboard mode), Tailwind CSS
-- **Build & Tooling:** Vite, Vitest (DSA & engine unit testing)
+- **UI & 2D Visualization:** React, HTML5 Canvas / SVG, Tailwind CSS
+- **Build & Tooling:** Vite, Vitest (DSA & IC unit testing), Node.js (`v26`)
 
 ---
 
