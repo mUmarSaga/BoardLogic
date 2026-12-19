@@ -3,6 +3,7 @@ import { IC_74LS00 } from './74LS00'
 import { IC_74LS02 } from './74LS02'
 import { IC_74LS04 } from './74LS04'
 import { IC_74LS08 } from './74LS08'
+import { IC_74LS32 } from './74LS32'
 
 export type { ICDef, AnyICDef, PinDef, PinRole, ICCategory, EvalContext, EvalResult, LogicLevel } from './types'
 
@@ -10,7 +11,7 @@ export type { ICDef, AnyICDef, PinDef, PinRole, ICCategory, EvalContext, EvalRes
  * Central IC Registry.
  * To add a new chip: create `src/ics/<chip>.ts` and append it to `IC_LIST` below.
  */
-const IC_LIST: readonly AnyICDef[] = [IC_74LS00, IC_74LS02, IC_74LS04, IC_74LS08]
+const IC_LIST: readonly AnyICDef[] = [IC_74LS00, IC_74LS02, IC_74LS04, IC_74LS08, IC_74LS32]
 
 export const IC_REGISTRY: ReadonlyMap<string, AnyICDef> = new Map(IC_LIST.map((ic) => [ic.id, ic]))
 
