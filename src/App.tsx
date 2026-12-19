@@ -183,6 +183,7 @@ export default function App() {
   // React registers wheel listeners as passive, so preventDefault needs a native listener.
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement | null)?.closest('[data-sidebar]')) return
       e.preventDefault()
       setView((v) => {
         if (!e.ctrlKey) return { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY } // two-finger scroll = pan
@@ -674,10 +675,11 @@ export default function App() {
         BoardLogic
       </div>
 
-      <div
-        className="fixed left-4 top-14 flex w-40 flex-col gap-3 rounded-xl bg-black/40 p-3 text-xs text-slate-300 backdrop-blur"
-        onPointerDown={(e) => e.stopPropagation()}
-      >
+     <div
+     data-sidebar
+     className="sidebar-scroll fixed left-4 top-14 flex max-h-[calc(100vh-4.5rem)] w-44 flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl bg-black/40 p-3 text-xs text-slate-300 backdrop-blur"
+     onPointerDown={(e) => e.stopPropagation()}
+   >
         <div className="font-medium uppercase tracking-wider text-slate-400">Tools</div>
         <button
           className={`flex items-center justify-between rounded-md px-2 py-1 text-left ${
