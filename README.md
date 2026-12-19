@@ -95,8 +95,38 @@ Adding any new digital IC requires **zero changes to the simulator or canvas eng
 
 - **Pin Metadata:** Pin number, datasheet label (`1A`, `OE̅`, `CLK`, `VCC`, `GND`), and role (`INPUT | OUTPUT | BIDIRECTIONAL | VCC | GND`).
 - **Power Enforcement:** Outputs automatically float (`Z`) if `VCC` and `GND` pins are not powered.
-- **Optional Internal State:** Stateless gates remain pure functions; sequential chips (`74LS173`, `74LS161`, `74LS189`, `AT28C16`) encapsulate their own latch/RAM data and clock-edge detection.
-- **Evaluation Contract:** `evaluate(pinInputs, internalState) => pinOutputs` returning `0 | 1 | 'Z'` plus propagation delay (`ns`).
+- **Optional Internal State:** Stateless gates remain pure functions; sequential chips (`74LS173`, `74LS161`, `74189`, `AT28C16`) encapsulate their own latch/RAM data and clock-edge detection.
+- **Evaluation Contract:** `evaluate(pinInputs, internalState, ctx) => { outputs, nextState?, nextWakeupNs? }` returning `0 | 1 | 'W0' | 'W1' | 'Z' | 'X'`.
+
+### 📋 Ben Eater SAP-1 IC Implementation Checklist (Assigned to Bilal Raza)
+
+Copy [`src/ics/74LS04.ts`](./src/ics/74LS04.ts) as the template, register each new chip in [`src/ics/index.ts`](./src/ics/index.ts), add a unit test modeled on [`tests/74LS04.test.ts`](./tests/74LS04.test.ts), and verify with `npm test`:
+
+**Basic Logic Gates**
+- [x] `74LS04` — Hex Inverter (`DIP-14`, sample template)
+- [x] `74LS08` — Quad 2-Input AND Gate (`DIP-14`, reference)
+- [ ] `74LS00` — Quad 2-Input NAND Gate (`DIP-14`)
+- [ ] `74LS02` — Quad 2-Input NOR Gate (`DIP-14`)
+- [ ] `74LS32` — Quad 2-Input OR Gate (`DIP-14`)
+- [ ] `74LS86` — Quad 2-Input XOR Gate (`DIP-14`)
+
+**Decoders & Multiplexers**
+- [ ] `74LS138` — 3-to-8 Line Decoder (`DIP-16`)
+- [ ] `74LS139` — Dual 2-to-4 Line Decoder (`DIP-16`)
+- [ ] `74LS157` — Quad 2-to-1 Line Data Selector / Multiplexer (`DIP-16`)
+
+**Flip-Flops, Registers, Counters & ALU**
+- [ ] `74LS107` — Dual JK Flip-Flop (`DIP-14`) *(Note: replaces `74LS76` from the videos; verify `74LS107` datasheet pinout)*
+- [ ] `74LS161` — 4-Bit Synchronous Binary Counter (`DIP-16`)
+- [ ] `74LS173` — 4-Bit D-Type Register with Tri-State Outputs (`DIP-16`)
+- [ ] `74LS245` — Octal Bus Transceiver (`DIP-20`, uses `BIDIRECTIONAL` pins)
+- [ ] `74LS273` — Octal D Flip-Flop (`DIP-20`)
+- [ ] `74LS283` — 4-Bit Binary Full Adder (`DIP-16`)
+
+**Memory & Timer**
+- [ ] `74189` — 64-Bit (`16×4`) Random Access Memory (`DIP-16`)
+- [ ] `28C16` (`AT28C16`) — `2K×8` Programmable EEPROM (`DIP-24`)
+- [ ] `555` (`NE555`) — Astable / Monostable Timer IC (`DIP-8`, uses `nextWakeupNs`)
 
 ---
 
