@@ -105,7 +105,7 @@ Copy [`src/ics/74LS04.ts`](./src/ics/74LS04.ts) as the template, register each n
 **Basic Logic Gates**
 - [x] `74LS04` — Hex Inverter (`DIP-14`, sample template)
 - [x] `74LS08` — Quad 2-Input AND Gate (`DIP-14`, reference)
-- [ ] `74LS00` — Quad 2-Input NAND Gate (`DIP-14`)
+- [x] `74LS00` — Quad 2-Input NAND Gate (`DIP-14`)
 - [ ] `74LS02` — Quad 2-Input NOR Gate (`DIP-14`)
 - [ ] `74LS32` — Quad 2-Input OR Gate (`DIP-14`)
 - [ ] `74LS86` — Quad 2-Input XOR Gate (`DIP-14`)
