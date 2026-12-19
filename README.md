@@ -108,7 +108,7 @@ Copy [`src/ics/74LS04.ts`](./src/ics/74LS04.ts) as the template, register each n
 - [x] `74LS00` — Quad 2-Input NAND Gate (`DIP-14`)
 - [x] `74LS02` — Quad 2-Input NOR Gate (`DIP-14`)
 - [x] `74LS32` — Quad 2-Input OR Gate (`DIP-14`)
-- [ ] `74LS86` — Quad 2-Input XOR Gate (`DIP-14`)
+- [x] `74LS86` — Quad 2-Input XOR Gate (`DIP-14`)
 
 **Decoders & Multiplexers**
 - [ ] `74LS138` — 3-to-8 Line Decoder (`DIP-16`)
