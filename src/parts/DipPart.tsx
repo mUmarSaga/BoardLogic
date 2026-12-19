@@ -11,7 +11,7 @@ export const RAVINE_Y = 12
  */
 export abstract class DipPart {
   x = 0 // column (world x) of pin 1
-  readonly y = RAVINE_Y
+  y = RAVINE_Y // row f (world y) of pin 1; equals board.y + RAVINE_Y
 
   constructor(readonly pinsPerSide: number) {}
 
@@ -28,6 +28,9 @@ export abstract class DipPart {
   shorts(): [number, number][] {
     return []
   }
+
+  /** Return a deep copy of this part (used when duplicating a wired breadboard). */
+  abstract clone(): DipPart
 
   /** Draw in local coordinates: pin 1 at (0, 0), pin row e at y = −3. Call onChange after mutating own state. */
   abstract body(onChange: () => void): ReactNode

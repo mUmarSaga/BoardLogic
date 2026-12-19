@@ -1,0 +1,113 @@
+import { DipPart } from './DipPart'
+import type { AnyICDef } from '../ics/types'
+
+let icInstanceSeq = 0
+export const nextICInstanceId = (defId: string): string => `${defId}-${++icInstanceSeq}`
+
+/**
+ * Generic DIP IC wrapper that renders ANY `ICDef` definition from `src/ics/`.
+ * Adding a new chip in `src/ics/<chip>.ts` requires zero changes here.
+ */
+export class DipIC extends DipPart {
+  readonly instanceId: string
+
+  constructor(
+    readonly def: AnyICDef,
+    instanceId?: string,
+  ) {
+    super(def.pinsPerSide)
+    this.instanceId = instanceId ?? nextICInstanceId(def.id)
+  }
+
+  /** Return the 1-based pin metadata for a physical pin number. */
+  pinDef(pin: number) {
+    return this.def.pins.find((p) => p.pin === pin)
+  }
+
+  clone(): DipIC {
+    const copy = new DipIC(this.def)
+    copy.x = this.x
+    copy.y = this.y
+    return copy
+  }
+
+  body() {
+    const n = this.pinsPerSide
+    const width = n
+    const bodyLeft = -0.5
+    const bodyTop = -2.85
+    const bodyHeight = 2.7
+    const centerX = (n - 1) / 2
+    const centerY = bodyTop + bodyHeight / 2
+
+    return (
+      <g>
+        {/* Drop shadow */}
+        <rect
+          x={bodyLeft + 0.08}
+          y={bodyTop + 0.16}
+          width={width}
+          height={bodyHeight}
+          rx={0.18}
+          fill="#000"
+          opacity={0.4}
+        />
+
+        {/* Silver DIP legs along row e (top, y=-3) and row f (bottom, y=0) */}
+        {Array.from({ length: n }, (_, i) => (
+          <g key={i}>
+            <rect x={i - 0.16} y={-3.22} width={0.32} height={0.5} rx={0.05} fill="#cbd5e1" stroke="#475569" strokeWidth={0.03} />
+            <rect x={i - 0.16} y={-0.28} width={0.32} height={0.5} rx={0.05} fill="#cbd5e1" stroke="#475569" strokeWidth={0.03} />
+          </g>
+        ))}
+
+        {/* Epoxy DIP body */}
+        <rect
+          x={bodyLeft}
+          y={bodyTop}
+          width={width}
+          height={bodyHeight}
+          rx={0.18}
+          fill="#1e2024"
+          stroke="#0f1115"
+          strokeWidth={0.08}
+        />
+
+        {/* Subtle bevel highlight */}
+        <rect
+          x={bodyLeft + 0.08}
+          y={bodyTop + 0.08}
+          width={width - 0.16}
+          height={bodyHeight - 0.16}
+          rx={0.12}
+          fill="none"
+          stroke="#3b4048"
+          strokeWidth={0.04}
+        />
+
+        {/* Orientation notch on left edge */}
+        <path
+          d={`M ${bodyLeft} ${centerY - 0.42} A 0.42 0.42 0 0 1 ${bodyLeft} ${centerY + 0.42}`}
+          fill="#101216"
+        />
+
+        {/* Pin 1 dimple (bottom-left) */}
+        <circle cx={0} cy={-0.62} r={0.18} fill="#3f444c" />
+
+        {/* Laser-etched IC part label */}
+        <text
+          x={centerX}
+          y={centerY + 0.22}
+          textAnchor="middle"
+          fontSize={Math.min(0.85, Math.max(0.55, width / 9.5))}
+          fontWeight={600}
+          fill="#cbd5e1"
+          fontFamily="ui-monospace, monospace"
+          letterSpacing={0.04}
+        >
+          {this.def.id}
+        </text>
+      </g>
+    )
+  }
+}

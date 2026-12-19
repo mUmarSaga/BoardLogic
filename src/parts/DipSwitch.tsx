@@ -13,6 +13,14 @@ export class DipSwitch extends DipPart {
     return this.on.flatMap((on, i): [number, number][] => (on ? [[i + 1, 2 * this.bits - i]] : []))
   }
 
+  clone(): DipSwitch {
+    const copy = new DipSwitch(this.bits)
+    copy.x = this.x
+    copy.y = this.y
+    this.on.forEach((v, i) => { copy.on[i] = v })
+    return copy
+  }
+
   body(onChange: () => void) {
     const text = { fontSize: 0.38, fill: '#fff', fontFamily: 'ui-sans-serif, system-ui', fontWeight: 600 }
     return (
