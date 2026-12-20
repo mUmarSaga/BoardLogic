@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Background rounded square -->
+  <rect width="64" height="64" rx="14" fill="#14171d" />
+
+  <!-- Top & bottom silver DIP pins -->
+  <g fill="#cbd5e1">
+    <rect x="14" y="9" width="5" height="9" rx="1.5" />
+    <rect x="24" y="9" width="5" height="9" rx="1.5" />
+    <rect x="35" y="9" width="5" height="9" rx="1.5" />
+    <rect x="45" y="9" width="5" height="9" rx="1.5" />
+    <rect x="14" y="46" width="5" height="9" rx="1.5" />
+    <rect x="24" y="46" width="5" height="9" rx="1.5" />
+    <rect x="35" y="46" width="5" height="9" rx="1.5" />
+    <rect x="45" y="46" width="5" height="9" rx="1.5" />
+  </g>
+
+  <!-- Epoxy DIP IC body -->
+  <rect x="8" y="16" width="48" height="32" rx="5" fill="#1e2430" stroke="#38bdf8" stroke-width="2" />
+
+  <!-- Left orientation notch -->
+  <path d="M 8 26 A 6 6 0 0 1 8 38" fill="#14171d" />
+
+  <!-- Pin-1 dot -->
+  <circle cx="16" cy="41" r="2.4" fill="#38bdf8" />
+
+  <!-- Logic bolt -->
+  <path d="M35 21 L25 34 H32 L29 43 L40 29 H33 Z" fill="#38bdf8" />
+</svg>
