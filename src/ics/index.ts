@@ -1,5 +1,6 @@
 import type { AnyICDef } from './types'
 import { IC_74LS00 } from './74LS00'
+import { IC_74LS01 } from './74LS01'
 import { IC_74LS02 } from './74LS02'
 import { IC_74LS04 } from './74LS04'
 import { IC_74LS08 } from './74LS08'
@@ -32,6 +33,7 @@ export type { ICDef, AnyICDef, PinDef, PinRole, ICCategory, EvalContext, EvalRes
  */
 const IC_LIST: readonly AnyICDef[] = [
   IC_74LS00,
+  IC_74LS01,
   IC_74LS02,
   IC_74LS04,
   IC_74LS08,
