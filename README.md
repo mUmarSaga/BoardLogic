@@ -118,7 +118,7 @@ Copy [`src/ics/74LS04.ts`](./src/ics/74LS04.ts) as the template, register each n
 **Flip-Flops, Registers, Counters & ALU**
 - [x] `74LS107` — Dual JK Flip-Flop (`DIP-14`) *(Note: replaces `74LS76` from the videos; verify `74LS107` datasheet pinout)*
 - [x] `74LS161` — 4-Bit Synchronous Binary Counter (`DIP-16`)
-- [ ] `74LS173` — 4-Bit D-Type Register with Tri-State Outputs (`DIP-16`)
+- [x] `74LS173` — 4-Bit D-Type Register with Tri-State Outputs (`DIP-16`)
 - [ ] `74LS245` — Octal Bus Transceiver (`DIP-20`, uses `BIDIRECTIONAL` pins)
 - [ ] `74LS273` — Octal D Flip-Flop (`DIP-20`)
 - [ ] `74LS283` — 4-Bit Binary Full Adder (`DIP-16`)
