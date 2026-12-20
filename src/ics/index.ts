@@ -12,6 +12,7 @@ import { IC_74LS107 } from './74LS107'
 import { IC_74LS161 } from './74LS161'
 import { IC_74LS173 } from './74LS173'
 import { IC_74LS245 } from './74LS245'
+import { IC_74LS273 } from './74LS273'
 
 export type { ICDef, AnyICDef, PinDef, PinRole, ICCategory, EvalContext, EvalResult, LogicLevel } from './types'
 
@@ -33,6 +34,7 @@ const IC_LIST: readonly AnyICDef[] = [
   IC_74LS161,
   IC_74LS173,
   IC_74LS245,
+  IC_74LS273,
 ]
 
 export const IC_REGISTRY: ReadonlyMap<string, AnyICDef> = new Map(IC_LIST.map((ic) => [ic.id, ic]))
