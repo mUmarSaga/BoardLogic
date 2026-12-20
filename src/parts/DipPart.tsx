@@ -11,13 +11,24 @@ export const RAVINE_Y = 12
  */
 export abstract class DipPart {
   x = 0 // column (world x) of pin 1
-  y = RAVINE_Y // row f (world y) of pin 1; equals board.y + RAVINE_Y
+  y: number // world y of pin 1 (bottom pin row)
 
-  constructor(readonly pinsPerSide: number) {}
+  constructor(
+    readonly pinsPerSide: number,
+    /** Distance in breadboard pitches between bottom and top pin rows (3 = 0.3" narrow DIP, 6 = 0.6" wide DIP). */
+    readonly rowSpan: number = 3,
+  ) {
+    this.y = this.snapY(0)
+  }
+
+  /** World y for pin 1 when seated across the center ravine of a board at `boardY`. */
+  snapY(boardY: number): number {
+    return boardY + RAVINE_Y + Math.floor((this.rowSpan - 3) / 2)
+  }
 
   pinHole(pin: number): Pt {
     const n = this.pinsPerSide
-    return pin <= n ? { x: this.x + pin - 1, y: this.y } : { x: this.x + 2 * n - pin, y: this.y - 3 }
+    return pin <= n ? { x: this.x + pin - 1, y: this.y } : { x: this.x + 2 * n - pin, y: this.y - this.rowSpan }
   }
 
   pins(): Pt[] {

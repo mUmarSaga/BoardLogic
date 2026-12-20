@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Breadboard,
   BOARD_W,
@@ -17,10 +17,32 @@ import {
   type RailSide,
   type SnapGuide,
 } from './ui/Breadboard'
-import { RAVINE_Y, type DipPart } from './parts/DipPart'
+import type { DipPart } from './parts/DipPart'
 import { DipSwitch } from './parts/DipSwitch'
 import { DipIC } from './parts/DipIC'
-import { listICDefs } from './ics'
+import { PushButton } from './parts/PushButton'
+import { SEVEN_SEG_PINS, SevenSegDisplay } from './parts/SevenSegDisplay'
+import {
+  CapacitorView,
+  LedView,
+  PotentiometerView,
+  PowerPinView,
+  ResistorView,
+  SlideSwitchView,
+  potPins,
+  type CapacitorItem,
+  type LedItem,
+  type PotentiometerItem,
+  type PowerPinItem,
+  type ResistorItem,
+  type SlideSwitchItem,
+} from './parts/BoardComponents'
+import type { StateAT28C16 } from './ics/AT28C16'
+import { extractNetlist, type Netlist } from './engine/NetlistExtractor'
+import { EventSimulator, type SimulatorSnapshot } from './engine/EventSimulator'
+import type { LogicLevel } from './engine/logic'
+import { EepromModal } from './ui/EepromModal'
+import { Sidebar, type PlaceTool } from './ui/Sidebar'
 
 // Camera: screen = world * k + (x, y). World units are breadboard pitches (0.1").
 type View = { x: number; y: number; k: number }
@@ -30,6 +52,12 @@ type RemoveTarget =
   | { kind: 'part'; part: DipPart }
   | { kind: 'wire'; index: number }
   | { kind: 'rail'; boardId: string; side: RailSide }
+  | { kind: 'power'; id: string }
+  | { kind: 'resistor'; id: string }
+  | { kind: 'led'; id: string }
+  | { kind: 'capacitor'; id: string }
+  | { kind: 'pot'; id: string }
+  | { kind: 'slide'; id: string }
 
 type BoardDrag = {
   boardId: string
@@ -39,15 +67,22 @@ type BoardDrag = {
   origBoard: Board
   origParts: { part: DipPart; x: number; y: number }[]
   origWires: Wire[]
+  origPower: PowerPinItem[]
+  origResistors: ResistorItem[]
+  origLeds: LedItem[]
+  origCaps: CapacitorItem[]
+  origPots: PotentiometerItem[]
+  origSlides: SlideSwitchItem[]
   valid: boolean
   guides: SnapGuide[]
 }
 
-const WIRE_COLORS = ['#e53935', '#212121', '#1e63d6', '#fdd835', '#43a047', '#fb8c00', '#f5f5f5', '#8e24aa']
-
 let boardSeq = 1
 const nextBoardId = () => `b${++boardSeq}`
 const makeBoard = (x: number, y: number, id = nextBoardId()): Board => ({ id, x, y, topRail: true, bottomRail: true })
+
+let compSeq = 0
+const nextCompId = (prefix: string) => `${prefix}${++compSeq}`
 
 const fit = (boards: Board[]): View => {
   if (!boards.length) {
@@ -66,14 +101,12 @@ const fit = (boards: Board[]): View => {
 }
 
 const same = (p: Pt, q: Pt) => p.x === q.x && p.y === q.y
-// Bend points: lock the new segment to horizontal/vertical and snap to a half-pitch grid (lets wires run between holes).
 const half = (v: number) => Math.round(v * 2) / 2
 const orth = (from: Pt, p: Pt): Pt =>
   Math.abs(p.x - from.x) >= Math.abs(p.y - from.y) ? { x: half(p.x), y: from.y } : { x: from.x, y: half(p.y) }
 
 const round = { fill: 'none', strokeLinecap: 'round', strokeLinejoin: 'round' } as const
 
-// 22 AWG solid-core look: thick insulation that stops short of each hole, leaving a stripped silver lead.
 const STRIP = 0.4
 const toward = (p: Pt, q: Pt, d: number): Pt => {
   const len = Math.hypot(q.x - p.x, q.y - p.y) || 1
@@ -107,6 +140,15 @@ function shiftWiresForBoard(origWires: Wire[], origBoard: Board, dx: number, dy:
     }
     return { ...w, pts }
   })
+}
+
+const LEVEL_BADGE: Record<LogicLevel, { label: string; dot: string; text: string }> = {
+  '1': { label: 'HIGH (1)', dot: 'bg-emerald-400', text: 'text-emerald-300' },
+  '0': { label: 'LOW (0)', dot: 'bg-sky-400', text: 'text-sky-300' },
+  W1: { label: 'WEAK 1', dot: 'bg-emerald-400/60', text: 'text-emerald-200/80' },
+  W0: { label: 'WEAK 0', dot: 'bg-sky-400/60', text: 'text-sky-200/80' },
+  Z: { label: 'FLOAT (Z)', dot: 'bg-slate-500', text: 'text-slate-400' },
+  X: { label: 'SHORT / X', dot: 'bg-red-500', text: 'text-red-300' },
 }
 
 function WireView({
@@ -161,33 +203,124 @@ function WireView({
 
 export default function App() {
   const ref = useRef<HTMLDivElement>(null)
+  const simRef = useRef<EventSimulator>(new EventSimulator())
+
   const [boards, setBoards] = useState<Board[]>(() => [makeBoard(0, 0, 'b1')])
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null)
   const [placingBoard, setPlacingBoard] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [removeHover, setRemoveHover] = useState<RemoveTarget | null>(null)
   const [view, setView] = useState<View>(() => fit([makeBoard(0, 0, 'b1')]))
+
   const [wires, setWires] = useState<Wire[]>([])
+  const [parts, setParts] = useState<DipPart[]>([])
+  const [powerPins, setPowerPins] = useState<PowerPinItem[]>([])
+  const [resistors, setResistors] = useState<ResistorItem[]>([])
+  const [leds, setLeds] = useState<LedItem[]>([])
+  const [capacitors, setCapacitors] = useState<CapacitorItem[]>([])
+  const [pots, setPots] = useState<PotentiometerItem[]>([])
+  const [slideSwitches, setSlideSwitches] = useState<SlideSwitchItem[]>([])
+
   const [tool, setTool] = useState<string | null>(null) // selected wire color
+  const [placeTool, setPlaceTool] = useState<PlaceTool | null>(null)
   const [path, setPath] = useState<Pt[]>([]) // wire being placed: start hole + bends so far
   const [mouse, setMouse] = useState<Pt>({ x: 0, y: 0 }) // cursor in world units
-  const [parts, setParts] = useState<DipPart[]>([])
-  // Part following the cursor, waiting to be dropped. from = where it was picked up from (Esc puts it back).
   const [held, setHeld] = useState<{ part: DipPart; from?: Pt } | null>(null)
   const [dragVisual, setDragVisual] = useState<{ boardId: string; valid: boolean; guides: SnapGuide[] } | null>(null)
+
+  // Explicit two-mode workflow: Editing (default, sim OFF) vs Simulating (Play pressed)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [simRunning, setSimRunning] = useState(false)
+  const [simRev, setSimRev] = useState(0)
+  const [showDiags, setShowDiags] = useState(false)
+  const [editingEeprom, setEditingEeprom] = useState<DipIC | null>(null)
+  const [simData, setSimData] = useState<{ netlist: Netlist; snapshot: SimulatorSnapshot } | null>(null)
 
   const pan = useRef<{ x: number; y: number } | null>(null)
   const boardDrag = useRef<BoardDrag | null>(null)
   const spaceDown = useRef(false)
 
+  // Live simulation runs ONLY in Simulating mode; Switching back to Editing turns simulation off cleanly.
+  useEffect(() => {
+    if (!simRunning) {
+      for (const p of parts) {
+        if (p instanceof SevenSegDisplay) p.clearLit()
+      }
+      setSimData(null)
+      setShowDiags(false)
+      return
+    }
+    const potResistors = pots.flatMap((pot) => {
+      const [a, w, b] = potPins(pot.pos)
+      const rAW = Math.max(100, Math.round(pot.maxOhms * pot.wiper))
+      const rWB = Math.max(100, Math.round(pot.maxOhms * (1 - pot.wiper)))
+      return [
+        { id: `${pot.id}_aw`, a, b: w, ohms: rAW },
+        { id: `${pot.id}_wb`, a: w, b, ohms: rWB },
+      ]
+    })
+    const slideWires = slideSwitches.map((sw) => {
+      const [left, center, right] = potPins(sw.pos)
+      return { pts: sw.side === 'left' ? [left, center] : [center, right] }
+    })
+    const nl = extractNetlist({
+      boards,
+      wires: [...wires, ...slideWires],
+      parts,
+      powerSources: powerPins,
+      resistors: [...resistors, ...potResistors],
+      leds,
+      capacitors,
+    })
+    const sim = simRef.current
+    sim.loadNetlist(nl)
+    sim.stabilize()
+    const snap = sim.getSnapshot()
+    for (const p of parts) {
+      if (p instanceof SevenSegDisplay) {
+        p.updateFromLevels((pin) => {
+          const h = holeAt(p.pinHole(pin), boards)
+          const netId = h ? nl.holeToNet.get(h.key) : undefined
+          return netId ? snap.netStates.get(netId) ?? 'Z' : 'Z'
+        })
+      }
+    }
+    setSimData({ netlist: nl, snapshot: snap })
+  }, [boards, wires, parts, powerPins, resistors, pots, slideSwitches, leds, capacitors, simRunning, simRev])
+
+  // Real-time clock ticker for self-timed chips (e.g. NE555) when pending events exist.
+  useEffect(() => {
+    if (!simRunning) return
+    const id = setInterval(() => {
+      const sim = simRef.current
+      if (sim.pendingEventCount === 0) return
+      sim.advanceTo(sim.currentTimeNs + 50_000_000) // 50ms real time = 50,000,000ns
+      const snap = sim.getSnapshot()
+      setSimData((prev) => {
+        if (!prev) return prev
+        for (const p of parts) {
+          if (p instanceof SevenSegDisplay) {
+            p.updateFromLevels((pin) => {
+              const h = holeAt(p.pinHole(pin), boards)
+              const netId = h ? prev.netlist.holeToNet.get(h.key) : undefined
+              return netId ? snap.netStates.get(netId) ?? 'Z' : 'Z'
+            })
+          }
+        }
+        return { ...prev, snapshot: snap }
+      })
+    }, 50)
+    return () => clearInterval(id)
+  }, [simRunning, parts, boards])
+
   // React registers wheel listeners as passive, so preventDefault needs a native listener.
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement | null)?.closest('[data-sidebar]')) return
+      if ((e.target as HTMLElement | null)?.closest('[data-ui-scroll]')) return
       e.preventDefault()
       setView((v) => {
-        if (!e.ctrlKey) return { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY } // two-finger scroll = pan
-        const k = Math.min(200, Math.max(2, v.k * Math.exp(-e.deltaY * 0.01))) // pinch / ctrl+wheel = zoom at cursor
+        if (!e.ctrlKey) return { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }
+        const k = Math.min(200, Math.max(2, v.k * Math.exp(-e.deltaY * 0.01)))
         return { k, x: e.clientX - ((e.clientX - v.x) * k) / v.k, y: e.clientY - ((e.clientY - v.y) * k) / v.k }
       })
     }
@@ -204,18 +337,36 @@ export default function App() {
     }
     setParts((ps) => [...ps])
     setWires(drag.origWires)
+    setPowerPins(drag.origPower)
+    setResistors(drag.origResistors)
+    setLeds(drag.origLeds)
+    setCapacitors(drag.origCaps)
+    setPots(drag.origPots)
+    setSlideSwitches(drag.origSlides)
   }
 
-  // Esc: cancel board placement/drag, exit remove tool, drop held part, drop half-placed wire, or put wire tool away.
+  const clearTools = () => {
+    setTool(null)
+    setPath([])
+    setPlaceTool(null)
+    setPlacingBoard(false)
+    setRemoving(false)
+    setRemoveHover(null)
+    setHeld(null)
+  }
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (editingEeprom) return
+      if ((e.target as HTMLElement)?.tagName === 'INPUT') return
       if (e.code === 'Space') { spaceDown.current = true; return }
       if (e.key === 'x' || e.key === 'X') {
-        if (!boardDrag.current && !held) {
+        if (!simRunning && !boardDrag.current && !held) {
           setRemoving((r) => !r)
           setRemoveHover(null)
           setTool(null)
           setPath([])
+          setPlaceTool(null)
           setPlacingBoard(false)
         }
         return
@@ -229,6 +380,14 @@ export default function App() {
         }
         if (placingBoard) { setPlacingBoard(false); return }
         if (removing) { setRemoving(false); setRemoveHover(null); return }
+        if (placeTool) {
+          if ((placeTool.kind === 'resistor' || placeTool.kind === 'led' || placeTool.kind === 'capacitor') && placeTool.start) {
+            setPlaceTool({ ...placeTool, start: undefined })
+          } else {
+            setPlaceTool(null)
+          }
+          return
+        }
         if (held) {
           if (held.from) {
             held.part.x = held.from.x
@@ -253,24 +412,39 @@ export default function App() {
       removeEventListener('keydown', onKeyDown)
       removeEventListener('keyup', onKeyUp)
     }
-  }, [path, held, placingBoard, removing, tool])
+  }, [path, held, placingBoard, removing, tool, placeTool, editingEeprom, simRunning])
 
   const toWorld = (e: React.PointerEvent): Pt => ({ x: (e.clientX - view.x) / view.k, y: (e.clientY - view.y) / view.k })
   const last = path[path.length - 1]
-  // Next point: with a wire in progress it's locked to 90° from the last point, otherwise the hole under the cursor.
   const next = last ? orth(last, mouse) : mouse
   const hole = holeAt(next, boards)
-  const hover = tool && hole && same(hole, next) ? hole : null
-  // A breadboard hole takes exactly one lead: a wire end or a part pin.
+  const mouseHole = holeAt(mouse, boards)
+  const hover = (tool && hole && same(hole, next) ? hole : null) ?? (placeTool && mouseHole ? mouseHole : null)
+
+  // A breadboard hole takes exactly one lead: wire end, part pin, power clip, resistor lead, or LED lead.
   const free = (p: Pt) =>
     !wires.some((w) => same(w.pts[0], p) || same(w.pts[w.pts.length - 1], p)) &&
-    !parts.some((part) => part.pins().some((q) => same(q, p)))
+    !parts.some((part) => part.pins().some((q) => same(q, p))) &&
+    !powerPins.some((pp) => same(pp.pos, p)) &&
+    !resistors.some((r) => same(r.a, p) || same(r.b, p)) &&
+    !leds.some((l) => same(l.anode, p) || same(l.cathode, p)) &&
+    !capacitors.some((c) => same(c.a, p) || same(c.b, p)) &&
+    !pots.some((pot) => potPins(pot.pos).some((q) => same(q, p))) &&
+    !slideSwitches.some((sw) => potPins(sw.pos).some((q) => same(q, p)))
+
+  const potFits = (center: Pt) =>
+    potPins(center).every((p) => {
+      const h = holeAt(p, boards)
+      return h !== null && same(h, p) && free(p)
+    })
+
   const fits = (part: DipPart) =>
     part.pins().every((p) => {
       const h = holeAt(p, boards)
       return h !== null && same(h, p) && free(p)
     })
-  const refresh = () => setParts((ps) => [...ps]) // parts mutate themselves (toggles); re-render
+
+  const refresh = () => setParts((ps) => [...ps])
 
   const removeRail = (boardId: string, side: RailSide) => {
     const target = boards.find((b) => b.id === boardId)
@@ -281,6 +455,12 @@ export default function App() {
       ),
     )
     setWires((ws) => ws.filter((w) => !onRail(w.pts[0], target, side) && !onRail(w.pts[w.pts.length - 1], target, side)))
+    setPowerPins((ps) => ps.filter((p) => !onRail(p.pos, target, side)))
+    setResistors((rs) => rs.filter((r) => !onRail(r.a, target, side) && !onRail(r.b, target, side)))
+    setLeds((ls) => ls.filter((l) => !onRail(l.anode, target, side) && !onRail(l.cathode, target, side)))
+    setCapacitors((cs) => cs.filter((c) => !onRail(c.a, target, side) && !onRail(c.b, target, side)))
+    setPots((ps) => ps.filter((p) => !potPins(p.pos).some((q) => onRail(q, target, side))))
+    setSlideSwitches((ss) => ss.filter((s) => !potPins(s.pos).some((q) => onRail(q, target, side))))
     setRemoveHover(null)
   }
 
@@ -314,9 +494,53 @@ export default function App() {
     const clonedWires = wires
       .filter((w) => onBoard(w.pts[0], src) && onBoard(w.pts[w.pts.length - 1], src))
       .map((w) => ({ color: w.color, pts: w.pts.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })) }))
+    const clonedPower = powerPins
+      .filter((p) => onBoard(p.pos, src))
+      .map((p) => ({ id: nextCompId('pwr'), level: p.level, pos: { x: p.pos.x + dx, y: p.pos.y + dy } }))
+    const clonedResistors = resistors
+      .filter((r) => onBoard(r.a, src) && onBoard(r.b, src))
+      .map((r) => ({ id: nextCompId('r'), ohms: r.ohms, a: { x: r.a.x + dx, y: r.a.y + dy }, b: { x: r.b.x + dx, y: r.b.y + dy } }))
+    const clonedLeds = leds
+      .filter((l) => onBoard(l.anode, src) && onBoard(l.cathode, src))
+      .map((l) => ({
+        id: nextCompId('led'),
+        color: l.color,
+        anode: { x: l.anode.x + dx, y: l.anode.y + dy },
+        cathode: { x: l.cathode.x + dx, y: l.cathode.y + dy },
+      }))
+    const clonedCaps = capacitors
+      .filter((c) => onBoard(c.a, src) && onBoard(c.b, src))
+      .map((c) => ({
+        id: nextCompId('cap'),
+        value: c.value,
+        a: { x: c.a.x + dx, y: c.a.y + dy },
+        b: { x: c.b.x + dx, y: c.b.y + dy },
+      }))
+    const clonedPots = pots
+      .filter((p) => onBoard(p.pos, src))
+      .map((p) => ({
+        id: nextCompId('pot'),
+        maxOhms: p.maxOhms,
+        wiper: p.wiper,
+        pos: { x: p.pos.x + dx, y: p.pos.y + dy },
+      }))
+    const clonedSlides = slideSwitches
+      .filter((s) => onBoard(s.pos, src))
+      .map((s) => ({
+        id: nextCompId('sw'),
+        side: s.side,
+        pos: { x: s.pos.x + dx, y: s.pos.y + dy },
+      }))
+
     setBoards((bs) => [...bs, copy])
     if (clonedParts.length) setParts((ps) => [...ps, ...clonedParts])
     if (clonedWires.length) setWires((ws) => [...ws, ...clonedWires])
+    if (clonedPower.length) setPowerPins((ps) => [...ps, ...clonedPower])
+    if (clonedResistors.length) setResistors((rs) => [...rs, ...clonedResistors])
+    if (clonedLeds.length) setLeds((ls) => [...ls, ...clonedLeds])
+    if (clonedCaps.length) setCapacitors((cs) => [...cs, ...clonedCaps])
+    if (clonedPots.length) setPots((ps) => [...ps, ...clonedPots])
+    if (clonedSlides.length) setSlideSwitches((ss) => [...ss, ...clonedSlides])
     setSelectedBoardId(copy.id)
   }
 
@@ -326,8 +550,56 @@ export default function App() {
     setBoards((bs) => bs.filter((b) => b.id !== id))
     setParts((ps) => ps.filter((p) => !onBoard({ x: p.x, y: p.y }, target)))
     setWires((ws) => ws.filter((w) => !onBoard(w.pts[0], target) && !onBoard(w.pts[w.pts.length - 1], target)))
+    setPowerPins((ps) => ps.filter((p) => !onBoard(p.pos, target)))
+    setResistors((rs) => rs.filter((r) => !onBoard(r.a, target) && !onBoard(r.b, target)))
+    setLeds((ls) => ls.filter((l) => !onBoard(l.anode, target) && !onBoard(l.cathode, target)))
+    setCapacitors((cs) => cs.filter((c) => !onBoard(c.a, target) && !onBoard(c.b, target)))
+    setPots((ps) => ps.filter((p) => !onBoard(p.pos, target)))
+    setSlideSwitches((ss) => ss.filter((s) => !onBoard(s.pos, target)))
     if (selectedBoardId === id) setSelectedBoardId(null)
   }
+
+  const eeproms = useMemo(
+    () => parts.filter((p): p is DipIC => p instanceof DipIC && p.def.id === 'AT28C16'),
+    [parts],
+  )
+
+  const openEepromProgrammer = (ic: DipIC) => {
+    const live = simRef.current.getICState<StateAT28C16>(ic.instanceId)
+    if (live?.memory) {
+      ic.programmedState = { memory: new Uint8Array(live.memory) }
+    }
+    setEditingEeprom(ic)
+  }
+
+  const probeInfo = useMemo(() => {
+    if (!mouseHole || !simData) return null
+    const netId = simData.netlist.holeToNet.get(mouseHole.key)
+    const level: LogicLevel = netId ? simData.snapshot.netStates.get(netId) ?? 'Z' : 'Z'
+    let pinInfo: string | null = null
+    for (const part of parts) {
+      if (part instanceof DipIC) {
+        for (const pinDef of part.def.pins) {
+          if (same(part.pinHole(pinDef.pin), mouseHole)) {
+            const rc = part.def.id === 'NE555' ? simRef.current.getRCTiming(part.instanceId) : undefined
+            const freq = rc ? ` · ${rc.frequencyHz >= 1000 ? `${(rc.frequencyHz / 1000).toFixed(2)} kHz` : `${rc.frequencyHz.toFixed(2)} Hz`}` : ''
+            pinInfo = `${part.def.id} pin ${pinDef.pin} (${pinDef.label})${freq}`
+            break
+          }
+        }
+      } else if (part instanceof SevenSegDisplay) {
+        for (let pin = 1; pin <= 10; pin++) {
+          if (same(part.pinHole(pin), mouseHole)) {
+            const label = pin === 3 || pin === 8 ? part.kind : SEVEN_SEG_PINS[pin]
+            pinInfo = `7-Seg (${part.kind}) pin ${pin} (${label})`
+            break
+          }
+        }
+      }
+      if (pinInfo) break
+    }
+    return { boardId: mouseHole.boardId, level, pinInfo }
+  }, [mouseHole, simData, parts])
 
   const selectedBoard = boards.find((b) => b.id === selectedBoardId) ?? null
   const canRestoreTop = selectedBoard ? !selectedBoard.topRail && !boardsOverlap({ ...selectedBoard, topRail: true }, boards, selectedBoard.id) : false
@@ -335,7 +607,6 @@ export default function App() {
     ? !selectedBoard.bottomRail && !boardsOverlap({ ...selectedBoard, bottomRail: true }, boards, selectedBoard.id)
     : false
 
-  // Ghost preview when spawning a new breadboard
   const placedShape = { topRail: true, bottomRail: true }
   const placedSnap = placingBoard
     ? snapBoard({ x: mouse.x - BOARD_W / 2, y: mouse.y - BOARD_H / 2 }, placedShape, boards)
@@ -343,21 +614,30 @@ export default function App() {
   const placedValid = placedSnap ? !boardsOverlap({ ...placedSnap.pos, ...placedShape }, boards) : false
 
   const drawPart = (part: DipPart, i: number) => {
-    const highlighted = removing && removeHover?.kind === 'part' && removeHover.part === part
+    const highlighted = !simRunning && removing && removeHover?.kind === 'part' && removeHover.part === part
+    const isEeprom = part instanceof DipIC && part.def.id === 'AT28C16'
     return (
       <g
         key={i}
         transform={`translate(${part.x} ${part.y})`}
-        className={removing ? 'cursor-pointer' : 'cursor-grab'}
-        pointerEvents={tool || held || placingBoard ? 'none' : undefined}
-        onPointerEnter={removing ? () => setRemoveHover({ kind: 'part', part }) : undefined}
+        className={simRunning ? undefined : removing ? 'cursor-pointer' : 'cursor-grab'}
+        pointerEvents={tool || placeTool || held || placingBoard ? 'none' : undefined}
+        onPointerEnter={!simRunning && removing ? () => setRemoveHover({ kind: 'part', part }) : undefined}
         onPointerLeave={
-          removing
+          !simRunning && removing
             ? () => setRemoveHover((h) => (h?.kind === 'part' && h.part === part ? null : h))
             : undefined
         }
+        onDoubleClick={
+          isEeprom && !removing
+            ? (e) => {
+                e.stopPropagation()
+                openEepromProgrammer(part)
+              }
+            : undefined
+        }
         onPointerDown={(e) => {
-          if (e.button !== 0 || spaceDown.current) return
+          if (simRunning || e.button !== 0 || spaceDown.current) return
           e.stopPropagation()
           if (removing) {
             setParts((ps) => ps.filter((q) => q !== part))
@@ -367,15 +647,22 @@ export default function App() {
           setParts((ps) => ps.filter((q) => q !== part))
           setHeld({ part, from: { x: part.x, y: part.y } })
         }}
-        onContextMenu={(e) => { e.preventDefault(); setParts((ps) => ps.filter((q) => q !== part)) }}
+        onContextMenu={(e) => {
+          if (simRunning) return
+          e.preventDefault()
+          setParts((ps) => ps.filter((q) => q !== part))
+        }}
       >
-        <g pointerEvents={removing ? 'none' : undefined}>{part.body(refresh)}</g>
-        {removing && (
+        <g pointerEvents={!simRunning && removing ? 'none' : undefined}>{part.body(refresh)}</g>
+        {isEeprom && !removing && (
+          <title>AT28C16 EEPROM — Double-click to import .bin or edit hex</title>
+        )}
+        {!simRunning && removing && (
           <rect
             x={-0.55}
-            y={-3.5}
+            y={-part.rowSpan - 0.5}
             width={part.pinsPerSide + 0.1}
-            height={4.0}
+            height={part.rowSpan + 1.0}
             rx={0.22}
             fill={highlighted ? '#ef4444' : 'transparent'}
             fillOpacity={highlighted ? 0.28 : 0}
@@ -393,15 +680,18 @@ export default function App() {
     setPath([])
   }
 
+  const diagnostics = simData?.snapshot.diagnostics ?? []
+  const errorCount = diagnostics.filter((d) => d.severity === 'error').length
+  const warnCount = diagnostics.filter((d) => d.severity === 'warning').length
   const activeGuides: SnapGuide[] = dragVisual?.guides ?? (placingBoard && placedValid ? placedSnap?.guides ?? [] : [])
-  const grid = view.k < 8 ? view.k * 10 : view.k // one dot per pitch, coarser when zoomed out
+  const grid = view.k < 8 ? view.k * 10 : view.k
   const fitBase = fit(boards).k || 1
 
   return (
     <div
       ref={ref}
       className={`h-full w-full touch-none select-none bg-[#16181d] ${
-        tool || placingBoard || removing ? 'cursor-crosshair' : 'active:cursor-grabbing'
+        tool || placeTool || placingBoard || removing ? 'cursor-crosshair' : 'active:cursor-grabbing'
       }`}
       style={{
         backgroundImage: 'radial-gradient(circle, #2c3039 1.2px, transparent 1.2px)',
@@ -409,7 +699,6 @@ export default function App() {
         backgroundPosition: `${view.x}px ${view.y}px`,
       }}
       onPointerDown={(e) => {
-        // Middle-click or Space+click always pans
         if (e.button === 1 || (e.button === 0 && spaceDown.current)) {
           e.preventDefault()
           e.currentTarget.setPointerCapture(e.pointerId)
@@ -419,8 +708,7 @@ export default function App() {
         if (e.button !== 0) return
         e.currentTarget.setPointerCapture(e.pointerId)
 
-        if (removing) {
-          // Clicking non-removable space in remove mode still lets you pan the canvas.
+        if (simRunning || removing) {
           pan.current = { x: e.clientX, y: e.clientY }
           return
         }
@@ -439,10 +727,60 @@ export default function App() {
         }
 
         const p = toWorld(e)
+
+        // Place Power Pin / Resistor / LED / Capacitor / Potentiometer / Slide Switch tools
+        if (placeTool) {
+          const h = holeAt(p, boards)
+          if (placeTool.kind === 'pot') {
+            if (h && potFits(h)) {
+              setPots((ps) => [...ps, { id: nextCompId('pot'), pos: { x: h.x, y: h.y }, maxOhms: placeTool.maxOhms, wiper: 0.5 }])
+            } else {
+              pan.current = { x: e.clientX, y: e.clientY }
+            }
+            return
+          }
+          if (placeTool.kind === 'slide') {
+            if (h && potFits(h)) {
+              setSlideSwitches((ss) => [...ss, { id: nextCompId('sw'), pos: { x: h.x, y: h.y }, side: 'left' }])
+            } else {
+              pan.current = { x: e.clientX, y: e.clientY }
+            }
+            return
+          }
+          if (!h || !free(h)) {
+            pan.current = { x: e.clientX, y: e.clientY }
+            return
+          }
+          if (placeTool.kind === 'power') {
+            setPowerPins((ps) => [...ps, { id: nextCompId('pwr'), pos: { x: h.x, y: h.y }, level: placeTool.level }])
+          } else if (placeTool.kind === 'resistor') {
+            if (!placeTool.start) {
+              setPlaceTool({ ...placeTool, start: { x: h.x, y: h.y } })
+            } else if (!same(placeTool.start, h)) {
+              setResistors((rs) => [...rs, { id: nextCompId('r'), a: placeTool.start!, b: { x: h.x, y: h.y }, ohms: placeTool.ohms }])
+              setPlaceTool({ ...placeTool, start: undefined })
+            }
+          } else if (placeTool.kind === 'led') {
+            if (!placeTool.start) {
+              setPlaceTool({ ...placeTool, start: { x: h.x, y: h.y } })
+            } else if (!same(placeTool.start, h)) {
+              setLeds((ls) => [...ls, { id: nextCompId('led'), anode: placeTool.start!, cathode: { x: h.x, y: h.y }, color: placeTool.color }])
+              setPlaceTool({ ...placeTool, start: undefined })
+            }
+          } else if (placeTool.kind === 'capacitor') {
+            if (!placeTool.start) {
+              setPlaceTool({ ...placeTool, start: { x: h.x, y: h.y } })
+            } else if (!same(placeTool.start, h)) {
+              setCapacitors((cs) => [...cs, { id: nextCompId('cap'), a: placeTool.start!, b: { x: h.x, y: h.y }, value: placeTool.value }])
+              setPlaceTool({ ...placeTool, start: undefined })
+            }
+          }
+          return
+        }
+
         if (tool) {
           const h = holeAt(p, boards)
           if (last) {
-            // Every click adds a 90° bend (over holes too). Clicking the last point again plugs it into that hole.
             const q = orth(last, p)
             if (!same(q, last)) setPath([...path, q])
             else if (path.length > 1 && same(holeAt(last, boards) ?? p, last) && free(last)) {
@@ -454,7 +792,6 @@ export default function App() {
           return
         }
 
-        // No active tool: clicking a board selects & prepares to drag it; clicking empty space pans.
         const hitBoard = boardAt(p, boards)
         if (hitBoard) {
           setSelectedBoardId(hitBoard.id)
@@ -468,6 +805,12 @@ export default function App() {
               .filter((pt) => onBoard({ x: pt.x, y: pt.y }, hitBoard))
               .map((part) => ({ part, x: part.x, y: part.y })),
             origWires: wires,
+            origPower: powerPins,
+            origResistors: resistors,
+            origLeds: leds,
+            origCaps: capacitors,
+            origPots: pots,
+            origSlides: slideSwitches,
             valid: true,
             guides: [],
           }
@@ -483,7 +826,7 @@ export default function App() {
         if (held) {
           const b = boardAt(w, boards)
           held.part.x = Math.round(w.x - (held.part.pinsPerSide - 1) / 2)
-          held.part.y = b ? b.y + RAVINE_Y : Math.round(w.y)
+          held.part.y = b ? held.part.snapY(b.y) : Math.round(w.y)
         }
 
         const drag = boardDrag.current
@@ -508,6 +851,42 @@ export default function App() {
           }
           setParts((ps) => [...ps])
           setWires(shiftWiresForBoard(drag.origWires, drag.origBoard, dx, dy))
+          setPowerPins(
+            drag.origPower.map((pp) =>
+              onBoard(pp.pos, drag.origBoard) ? { ...pp, pos: { x: pp.pos.x + dx, y: pp.pos.y + dy } } : pp,
+            ),
+          )
+          setResistors(
+            drag.origResistors.map((r) => ({
+              ...r,
+              a: onBoard(r.a, drag.origBoard) ? { x: r.a.x + dx, y: r.a.y + dy } : r.a,
+              b: onBoard(r.b, drag.origBoard) ? { x: r.b.x + dx, y: r.b.y + dy } : r.b,
+            })),
+          )
+          setLeds(
+            drag.origLeds.map((l) => ({
+              ...l,
+              anode: onBoard(l.anode, drag.origBoard) ? { x: l.anode.x + dx, y: l.anode.y + dy } : l.anode,
+              cathode: onBoard(l.cathode, drag.origBoard) ? { x: l.cathode.x + dx, y: l.cathode.y + dy } : l.cathode,
+            })),
+          )
+          setCapacitors(
+            drag.origCaps.map((c) => ({
+              ...c,
+              a: onBoard(c.a, drag.origBoard) ? { x: c.a.x + dx, y: c.a.y + dy } : c.a,
+              b: onBoard(c.b, drag.origBoard) ? { x: c.b.x + dx, y: c.b.y + dy } : c.b,
+            })),
+          )
+          setPots(
+            drag.origPots.map((pot) =>
+              onBoard(pot.pos, drag.origBoard) ? { ...pot, pos: { x: pot.pos.x + dx, y: pot.pos.y + dy } } : pot,
+            ),
+          )
+          setSlideSwitches(
+            drag.origSlides.map((sw) =>
+              onBoard(sw.pos, drag.origBoard) ? { ...sw, pos: { x: sw.pos.x + dx, y: sw.pos.y + dy } } : sw,
+            ),
+          )
           setDragVisual({ boardId: drag.boardId, valid, guides: drag.guides })
           return
         }
@@ -526,27 +905,26 @@ export default function App() {
           setDragVisual(null)
           return
         }
-        // Moving an existing part is a drag: drop on release (a plain click just puts it back where it was).
         if (held?.from && fits(held.part)) { setParts((ps) => [...ps, held.part]); setHeld(null); return }
         const h = holeAt(toWorld(e), boards)
-        if (h && path.length === 1 && !same(h, path[0])) finish(h) // end of a drag
+        if (h && path.length === 1 && !same(h, path[0])) finish(h)
       }}
     >
       <svg className="h-full w-full">
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
           {boards.map((b) => {
-            const isSelected = !removing && selectedBoardId === b.id
+            const isSelected = !simRunning && !removing && selectedBoardId === b.id
             const isDragging = dragVisual?.boardId === b.id
             const invalid = isDragging && !dragVisual.valid
             const top = b.topRail ? 0 : RAIL_H
             const height = BOARD_H - (b.topRail ? 0 : RAIL_H) - (b.bottomRail ? 0 : RAIL_H)
-            const topHover = removing && removeHover?.kind === 'rail' && removeHover.boardId === b.id && removeHover.side === 'top'
-            const botHover = removing && removeHover?.kind === 'rail' && removeHover.boardId === b.id && removeHover.side === 'bottom'
+            const topHover = !simRunning && removing && removeHover?.kind === 'rail' && removeHover.boardId === b.id && removeHover.side === 'top'
+            const botHover = !simRunning && removing && removeHover?.kind === 'rail' && removeHover.boardId === b.id && removeHover.side === 'bottom'
             return (
               <g
                 key={b.id}
                 transform={`translate(${b.x} ${b.y})`}
-                className={!tool && !held && !placingBoard && !removing ? 'cursor-grab' : undefined}
+                className={!simRunning && !tool && !placeTool && !held && !placingBoard && !removing ? 'cursor-grab' : undefined}
                 opacity={invalid ? 0.55 : 1}
               >
                 <Breadboard topRail={b.topRail} bottomRail={b.bottomRail} />
@@ -636,22 +1014,161 @@ export default function App() {
             <WireView
               key={i}
               {...w}
-              removing={removing}
-              highlighted={removing && removeHover?.kind === 'wire' && removeHover.index === i}
+              removing={!simRunning && removing}
+              highlighted={!simRunning && removing && removeHover?.kind === 'wire' && removeHover.index === i}
               onHover={(over) =>
                 setRemoveHover((h) =>
                   over ? { kind: 'wire', index: i } : h?.kind === 'wire' && h.index === i ? null : h,
                 )
               }
-              onDelete={() => {
-                setWires((ws) => ws.filter((_, j) => j !== i))
-                setRemoveHover(null)
-              }}
+              onDelete={
+                simRunning
+                  ? undefined
+                  : () => {
+                      setWires((ws) => ws.filter((_, j) => j !== i))
+                      setRemoveHover(null)
+                    }
+              }
             />
           ))}
+
+          {resistors.map((r) => (
+            <ResistorView
+              key={r.id}
+              item={r}
+              removing={!simRunning && removing}
+              highlighted={!simRunning && removing && removeHover?.kind === 'resistor' && removeHover.id === r.id}
+              onHover={(over) =>
+                setRemoveHover((h) => (over ? { kind: 'resistor', id: r.id } : h?.kind === 'resistor' && h.id === r.id ? null : h))
+              }
+              onDelete={
+                simRunning
+                  ? undefined
+                  : () => { setResistors((rs) => rs.filter((x) => x.id !== r.id)); setRemoveHover(null) }
+              }
+            />
+          ))}
+
+          {capacitors.map((c) => (
+            <CapacitorView
+              key={c.id}
+              item={c}
+              removing={!simRunning && removing}
+              highlighted={!simRunning && removing && removeHover?.kind === 'capacitor' && removeHover.id === c.id}
+              onHover={(over) =>
+                setRemoveHover((h) => (over ? { kind: 'capacitor', id: c.id } : h?.kind === 'capacitor' && h.id === c.id ? null : h))
+              }
+              onDelete={
+                simRunning
+                  ? undefined
+                  : () => { setCapacitors((cs) => cs.filter((x) => x.id !== c.id)); setRemoveHover(null) }
+              }
+            />
+          ))}
+
+          {pots.map((pot) => (
+            <PotentiometerView
+              key={pot.id}
+              item={pot}
+              removing={!simRunning && removing}
+              highlighted={!simRunning && removing && removeHover?.kind === 'pot' && removeHover.id === pot.id}
+              onHover={(over) =>
+                setRemoveHover((h) => (over ? { kind: 'pot', id: pot.id } : h?.kind === 'pot' && h.id === pot.id ? null : h))
+              }
+              onDelete={
+                simRunning
+                  ? undefined
+                  : () => { setPots((ps) => ps.filter((x) => x.id !== pot.id)); setRemoveHover(null) }
+              }
+              onChangeWiper={(wiper) =>
+                setPots((ps) => ps.map((x) => (x.id === pot.id ? { ...x, wiper } : x)))
+              }
+            />
+          ))}
+
+          {slideSwitches.map((sw) => (
+            <SlideSwitchView
+              key={sw.id}
+              item={sw}
+              removing={!simRunning && removing}
+              highlighted={!simRunning && removing && removeHover?.kind === 'slide' && removeHover.id === sw.id}
+              onHover={(over) =>
+                setRemoveHover((h) => (over ? { kind: 'slide', id: sw.id } : h?.kind === 'slide' && h.id === sw.id ? null : h))
+              }
+              onDelete={
+                simRunning
+                  ? undefined
+                  : () => { setSlideSwitches((ss) => ss.filter((x) => x.id !== sw.id)); setRemoveHover(null) }
+              }
+              onToggle={() =>
+                setSlideSwitches((ss) => ss.map((x) => (x.id === sw.id ? { ...x, side: x.side === 'left' ? 'right' : 'left' } : x)))
+              }
+            />
+          ))}
+
+          {leds.map((l) => {
+            const st = simRunning && simData ? simRef.current.getLedState(l.id) : { status: 'off' as const, brightness: 0, currentMa: 0 }
+            return (
+              <LedView
+                key={l.id}
+                item={l}
+                status={st.status}
+                brightness={st.brightness}
+                currentMa={st.currentMa}
+                removing={!simRunning && removing}
+                highlighted={!simRunning && removing && removeHover?.kind === 'led' && removeHover.id === l.id}
+                onHover={(over) =>
+                  setRemoveHover((h) => (over ? { kind: 'led', id: l.id } : h?.kind === 'led' && h.id === l.id ? null : h))
+                }
+                onDelete={
+                  simRunning
+                    ? undefined
+                    : () => { setLeds((ls) => ls.filter((x) => x.id !== l.id)); setRemoveHover(null) }
+                }
+              />
+            )
+          })}
+
+          {powerPins.map((pp) => (
+            <PowerPinView
+              key={pp.id}
+              item={pp}
+              removing={!simRunning && removing}
+              highlighted={!simRunning && removing && removeHover?.kind === 'power' && removeHover.id === pp.id}
+              onHover={(over) =>
+                setRemoveHover((h) => (over ? { kind: 'power', id: pp.id } : h?.kind === 'power' && h.id === pp.id ? null : h))
+              }
+              onDelete={
+                simRunning
+                  ? undefined
+                  : () => { setPowerPins((ps) => ps.filter((x) => x.id !== pp.id)); setRemoveHover(null) }
+              }
+            />
+          ))}
+
           {parts.map(drawPart)}
           {held && <g opacity={fits(held.part) ? 0.75 : 0.3}>{drawPart(held.part, -1)}</g>}
-          {hover && <circle cx={hover.x} cy={hover.y} r={0.45} fill="none" stroke={tool!} strokeWidth={0.12} pointerEvents="none" />}
+
+          {/* Ghost previews for Power / Resistor / LED / Wire placement */}
+          {placeTool?.kind === 'power' && mouseHole && free(mouseHole) && (
+            <PowerPinView item={{ id: 'ghost', pos: mouseHole, level: placeTool.level }} ghost />
+          )}
+          {placeTool?.kind === 'resistor' && placeTool.start && (
+            <ResistorView item={{ id: 'ghost', a: placeTool.start, b: mouseHole ?? mouse, ohms: placeTool.ohms }} ghost />
+          )}
+          {placeTool?.kind === 'led' && placeTool.start && (
+            <LedView item={{ id: 'ghost', anode: placeTool.start, cathode: mouseHole ?? mouse, color: placeTool.color }} ghost />
+          )}
+          {placeTool?.kind === 'capacitor' && placeTool.start && (
+            <CapacitorView item={{ id: 'ghost', a: placeTool.start, b: mouseHole ?? mouse, value: placeTool.value }} ghost />
+          )}
+          {placeTool?.kind === 'pot' && mouseHole && potFits(mouseHole) && (
+            <PotentiometerView item={{ id: 'ghost', pos: mouseHole, maxOhms: placeTool.maxOhms, wiper: 0.5 }} ghost />
+          )}
+          {placeTool?.kind === 'slide' && mouseHole && potFits(mouseHole) && (
+            <SlideSwitchView item={{ id: 'ghost', pos: mouseHole, side: 'left' }} ghost />
+          )}
+          {hover && <circle cx={hover.x} cy={hover.y} r={0.45} fill="none" stroke={tool ?? '#38bdf8'} strokeWidth={0.12} pointerEvents="none" />}
           {last && tool && <WireView pts={[...path, next]} color={tool} ghost />}
 
           {/* Magnetic snap edge guides */}
@@ -671,149 +1188,187 @@ export default function App() {
         </g>
       </svg>
 
-      <div className="pointer-events-none fixed left-4 top-4 font-semibold tracking-wide text-slate-200">
-        BoardLogic
+      {/* Top-Left Title + Mode Pill */}
+      <div className="pointer-events-none fixed left-4 top-4 flex items-center gap-2.5">
+        <span className="font-semibold tracking-wide text-slate-200">BoardLogic</span>
+        <span
+          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+            simRunning
+              ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
+              : 'bg-white/8 text-slate-400 ring-1 ring-white/10'
+          }`}
+        >
+          {simRunning ? 'Simulating' : 'Editing'}
+        </span>
       </div>
 
-     <div
-     data-sidebar
-     className="sidebar-scroll fixed left-4 top-14 flex max-h-[calc(100vh-4.5rem)] w-44 flex-col gap-3 overflow-y-auto overscroll-contain rounded-xl bg-black/40 p-3 text-xs text-slate-300 backdrop-blur"
-     onPointerDown={(e) => e.stopPropagation()}
-   >
-        <div className="font-medium uppercase tracking-wider text-slate-400">Tools</div>
+      {/* Top-Right Play / Stop Simulation Bar */}
+      <div
+        className="fixed right-4 top-4 flex items-center gap-2 rounded-xl border border-white/10 bg-[#14171d]/90 p-1.5 text-xs text-slate-200 shadow-lg backdrop-blur"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
         <button
-          className={`flex items-center justify-between rounded-md px-2 py-1 text-left ${
-            removing ? 'bg-red-500/30 text-red-200 ring-1 ring-red-400/70' : 'bg-white/5 hover:bg-white/10'
+          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+            simRunning
+              ? 'bg-red-500/25 text-red-200 ring-1 ring-red-400/60 hover:bg-red-500/35'
+              : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
           }`}
           onClick={() => {
-            setRemoving((r) => !r)
-            setRemoveHover(null)
-            setTool(null)
-            setPath([])
-            setPlacingBoard(false)
-            setHeld(null)
+            if (!simRunning) {
+              clearTools()
+              setSelectedBoardId(null)
+              setSimRunning(true)
+            } else {
+              setSimRunning(false)
+            }
           }}
         >
-          <span>{removing ? 'Removing…' : 'Remove'}</span>
-          <span className="text-[10px] text-slate-400">X</span>
+          <span>{simRunning ? '■ Stop' : '▶ Simulate'}</span>
         </button>
-        {removing && (
-          <div className="leading-snug text-red-300/80">
-            Hover &amp; click any IC, wire, or power rail strip to remove it. Esc exits.
-          </div>
+
+        {eeproms.length > 0 && (
+          <button
+            className="rounded-lg bg-sky-500/20 px-2.5 py-1.5 font-medium text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/30"
+            onClick={() => openEepromProgrammer(eeproms[eeproms.length - 1])}
+          >
+            Program ROM
+          </button>
         )}
 
-        <div className="mt-1 font-medium uppercase tracking-wider text-slate-400">Boards</div>
-        <button
-          className={`rounded-md px-2 py-1 text-left ${placingBoard ? 'bg-sky-500/30 text-sky-200 ring-1 ring-sky-400/60' : 'bg-white/5 hover:bg-white/10'}`}
-          onClick={() => {
-            setPlacingBoard((v) => !v)
-            setRemoving(false)
-            setRemoveHover(null)
-            setTool(null)
-            setPath([])
-            setHeld(null)
-          }}
-        >
-          {placingBoard ? 'Click to Snap…' : '+ Breadboard'}
-        </button>
-        {selectedBoard && (
-          <div className="flex flex-col gap-1.5">
-            <div className="flex gap-1.5">
-              <button
-                className="flex-1 rounded-md bg-white/5 px-2 py-1 text-center hover:bg-white/10"
-                onClick={() => duplicateBoard(selectedBoard.id)}
-              >
-                Duplicate
-              </button>
-              <button
-                className="rounded-md bg-red-500/15 px-2 py-1 text-red-300 hover:bg-red-500/25"
-                onClick={() => deleteBoard(selectedBoard.id)}
-              >
-                Del
-              </button>
-            </div>
-            {(!selectedBoard.topRail || !selectedBoard.bottomRail) && (
-              <div className="flex gap-1.5">
-                {!selectedBoard.topRail && (
-                  <button
-                    disabled={!canRestoreTop}
-                    className="flex-1 rounded-md bg-white/5 px-1.5 py-1 text-center hover:bg-white/10 disabled:opacity-35"
-                    onClick={() => restoreRail(selectedBoard.id, 'top')}
-                  >
-                    + Top Rail
-                  </button>
-                )}
-                {!selectedBoard.bottomRail && (
-                  <button
-                    disabled={!canRestoreBottom}
-                    className="flex-1 rounded-md bg-white/5 px-1.5 py-1 text-center hover:bg-white/10 disabled:opacity-35"
-                    onClick={() => restoreRail(selectedBoard.id, 'bottom')}
-                  >
-                    + Bot Rail
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+        {simRunning && (
+          <button
+            className={`rounded-lg px-2.5 py-1.5 font-medium ${
+              errorCount > 0
+                ? 'bg-red-500/25 text-red-200 ring-1 ring-red-400/50'
+                : warnCount > 0
+                  ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40'
+                  : 'bg-white/5 text-emerald-300 hover:bg-white/10'
+            }`}
+            onClick={() => setShowDiags((v) => !v)}
+          >
+            {errorCount > 0 ? `${errorCount} error${errorCount > 1 ? 's' : ''}` : warnCount > 0 ? `${warnCount} warn` : 'OK'}
+          </button>
         )}
-        <div className="leading-snug text-slate-500">
-          Drag a board to snap edges. Space+drag pans.
-        </div>
-
-        <div className="mt-1 font-medium uppercase tracking-wider text-slate-400">Wires</div>
-        <div className="grid grid-cols-4 gap-2">
-          {WIRE_COLORS.map((c) => (
-            <button
-              key={c}
-              title="Pick wire color"
-              className={`h-5 w-5 rounded-full ring-offset-2 ring-offset-[#1d2026] ${tool === c ? 'ring-2 ring-slate-200' : 'hover:ring-1 hover:ring-slate-500'}`}
-              style={{ background: c }}
-              onClick={() => { setTool(tool === c ? null : c); setPath([]); setPlacingBoard(false); setRemoving(false); setRemoveHover(null) }}
-            />
-          ))}
-        </div>
-        <div className="leading-snug text-slate-500">
-          {tool ? 'Click a hole to start, click anywhere to bend, double-click a hole to plug in. ⌫ undo bend, Esc stop.' : 'Pick a color.'}
-        </div>
-
-        <div className="mt-1 font-medium uppercase tracking-wider text-slate-400">Parts</div>
-        {([1, 2, 4, 8] as const).map((n) => (
-          <button
-            key={n}
-            className="rounded-md bg-white/5 px-2 py-1 text-left hover:bg-white/10"
-            onClick={() => {
-              const part = new DipSwitch(n)
-              const b = boardAt(mouse, boards) ?? boards[0]
-              part.x = Math.round(mouse.x - (n - 1) / 2)
-              part.y = b ? b.y + RAVINE_Y : RAVINE_Y
-              setHeld({ part }); setTool(null); setPath([]); setPlacingBoard(false); setRemoving(false); setRemoveHover(null)
-            }}
-          >
-            DIP Switch ×{n}
-          </button>
-        ))}
-
-        <div className="mt-1 font-medium uppercase tracking-wider text-slate-400">ICs</div>
-        {listICDefs().map((def) => (
-          <button
-            key={def.id}
-            title={def.name}
-            className="flex items-center justify-between rounded-md bg-white/5 px-2 py-1 text-left hover:bg-white/10"
-            onClick={() => {
-              const part = new DipIC(def)
-              const b = boardAt(mouse, boards) ?? boards[0]
-              part.x = Math.round(mouse.x - (def.pinsPerSide - 1) / 2)
-              part.y = b ? b.y + RAVINE_Y : RAVINE_Y
-              setHeld({ part }); setTool(null); setPath([]); setPlacingBoard(false); setRemoving(false); setRemoveHover(null)
-            }}
-          >
-            <span className="font-mono">{def.id}</span>
-            <span className="text-[10px] text-slate-400">{def.pinsPerSide * 2}p</span>
-          </button>
-        ))}
       </div>
 
+      {showDiags && (
+        <div
+          data-ui-scroll
+          className="fixed right-4 top-16 z-40 max-h-64 w-80 overflow-y-auto rounded-xl border border-slate-700/70 bg-[#181b21]/95 p-3 text-xs text-slate-200 shadow-xl backdrop-blur"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="mb-2 flex items-center justify-between font-medium text-slate-400">
+            <span>Simulation Diagnostics</span>
+            <button className="hover:text-white" onClick={() => setShowDiags(false)}>✕</button>
+          </div>
+          {diagnostics.length === 0 ? (
+            <div className="text-emerald-300">No shorts, contention, or power issues detected.</div>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              {diagnostics.map((d, i) => (
+                <div
+                  key={i}
+                  className={`rounded-lg px-2.5 py-1.5 ${
+                    d.severity === 'error' ? 'bg-red-500/15 text-red-200' : 'bg-amber-500/15 text-amber-200'
+                  }`}
+                >
+                  <div className="font-mono text-[10px] opacity-80">{d.code}</div>
+                  <div className="leading-snug">{d.message}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Left Categorized & Searchable Sidebar (Editing mode only) */}
+      {!simRunning && (
+        <Sidebar
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          removing={removing}
+          onToggleRemove={() => {
+            const nextRem = !removing
+            clearTools()
+            setRemoving(nextRem)
+          }}
+          placingBoard={placingBoard}
+          onTogglePlaceBoard={() => {
+            const nextVal = !placingBoard
+            clearTools()
+            setPlacingBoard(nextVal)
+          }}
+          selectedBoard={selectedBoard}
+          canRestoreTop={canRestoreTop}
+          canRestoreBottom={canRestoreBottom}
+          onDuplicateBoard={duplicateBoard}
+          onDeleteBoard={deleteBoard}
+          onRestoreRail={restoreRail}
+          wireTool={tool}
+          onPickWire={(color) => {
+            const nextColor = tool === color ? null : color
+            clearTools()
+            setTool(nextColor)
+          }}
+          placeTool={placeTool}
+          onPickPlaceTool={(nextTool) => {
+            clearTools()
+            setPlaceTool(nextTool)
+          }}
+          onSpawnSwitch={(n) => {
+            const part = new DipSwitch(n)
+            const b = boardAt(mouse, boards) ?? boards[0]
+            part.x = Math.round(mouse.x - (n - 1) / 2)
+            part.y = b ? part.snapY(b.y) : part.snapY(0)
+            clearTools()
+            setHeld({ part })
+          }}
+          onSpawnButton={() => {
+            const part = new PushButton()
+            const b = boardAt(mouse, boards) ?? boards[0]
+            part.x = Math.round(mouse.x - 0.5)
+            part.y = b ? part.snapY(b.y) : part.snapY(0)
+            clearTools()
+            setHeld({ part })
+          }}
+          onSpawnSevenSeg={(kind) => {
+            const part = new SevenSegDisplay(kind)
+            const b = boardAt(mouse, boards) ?? boards[0]
+            part.x = Math.round(mouse.x - 2)
+            part.y = b ? part.snapY(b.y) : part.snapY(0)
+            clearTools()
+            setHeld({ part })
+          }}
+          onSpawnIC={(def) => {
+            const part = new DipIC(def)
+            const b = boardAt(mouse, boards) ?? boards[0]
+            part.x = Math.round(mouse.x - (def.pinsPerSide - 1) / 2)
+            part.y = b ? part.snapY(b.y) : part.snapY(0)
+            clearTools()
+            setHeld({ part })
+          }}
+        />
+      )}
+
+      {/* Simulating Mode Hint Banner */}
+      {simRunning && !probeInfo && (
+        <div className="pointer-events-none fixed bottom-4 left-4 rounded-lg bg-black/55 px-3 py-1.5 text-xs text-slate-300 backdrop-blur">
+          Live simulation · Flip switches, drag potentiometer knobs, or hover any hole to probe. Click <strong className="text-red-300">■ Stop</strong> to edit.
+        </div>
+      )}
+
+      {/* Bottom Live Logic Probe HUD (Simulating mode only) */}
+      {simRunning && probeInfo && (
+        <div className="pointer-events-none fixed bottom-4 left-4 flex items-center gap-2 rounded-lg bg-black/65 px-3 py-1.5 text-xs backdrop-blur">
+          <span className={`h-2 w-2 rounded-full ${LEVEL_BADGE[probeInfo.level].dot}`} />
+          <span className={`font-mono font-medium ${LEVEL_BADGE[probeInfo.level].text}`}>
+            {LEVEL_BADGE[probeInfo.level].label}
+          </span>
+          {probeInfo.pinInfo && <span className="font-mono text-slate-300">· {probeInfo.pinInfo}</span>}
+        </div>
+      )}
+
+      {/* Bottom-Right Zoom & Fit */}
       <div className="fixed bottom-4 right-4 flex items-center gap-2 rounded-lg bg-black/40 px-3 py-1.5 text-xs text-slate-300 backdrop-blur">
         {boards.length > 1 && <span className="text-slate-400">{boards.length} boards ·</span>}
         <span className="tabular-nums">{Math.round((view.k / fitBase) * 100)}%</span>
@@ -821,6 +1376,24 @@ export default function App() {
           Fit
         </button>
       </div>
+
+      {/* AT28C16 EEPROM Programmer Modal */}
+      {editingEeprom && (
+        <EepromModal
+          instanceId={editingEeprom.instanceId}
+          initialMemory={
+            (editingEeprom.programmedState as StateAT28C16 | undefined)?.memory ?? new Uint8Array(2048).fill(0xff)
+          }
+          onSave={(memory) => {
+            const nextState: StateAT28C16 = { memory: new Uint8Array(memory) }
+            editingEeprom.programmedState = nextState
+            simRef.current.setICState(editingEeprom.instanceId, nextState)
+            setSimRev((r) => r + 1)
+            setEditingEeprom(null)
+          }}
+          onClose={() => setEditingEeprom(null)}
+        />
+      )}
     </div>
   )
 }

@@ -43,10 +43,18 @@ export interface LedInput {
   readonly cathode: Pt
 }
 
+export interface CapacitorInput {
+  readonly id: string
+  readonly a: Pt
+  readonly b: Pt
+  readonly value: string
+}
+
 /** Minimal interface implemented by any placed IC (satisfied by DipIC and headless test mocks). */
 export interface ICInstanceLike {
   readonly instanceId: string
   readonly def: AnyICDef
+  readonly programmedState?: unknown
   pinHole(pin: number): Pt
 }
 
@@ -58,11 +66,13 @@ export interface NetlistInput {
   readonly powerSources?: readonly PowerSourceInput[]
   readonly resistors?: readonly ResistorInput[]
   readonly leds?: readonly LedInput[]
+  readonly capacitors?: readonly CapacitorInput[]
 }
 
 export interface ExtractedIC {
   readonly instanceId: string
   readonly def: AnyICDef
+  readonly initialState?: unknown
   /** 1-based physical pin number -> NetId (or undefined if not seated on a valid hole). */
   readonly pinToNet: Readonly<Record<number, NetId | undefined>>
 }
@@ -84,6 +94,13 @@ export interface ExtractedLed {
   readonly id: string
   readonly anodeNet: NetId
   readonly cathodeNet: NetId
+}
+
+export interface ExtractedCapacitor {
+  readonly id: string
+  readonly netA: NetId
+  readonly netB: NetId
+  readonly value: string
 }
 
 export type DiagnosticCode =
@@ -110,6 +127,7 @@ export interface Netlist {
   readonly powerSources: readonly ExtractedPowerSource[]
   readonly resistors: readonly ExtractedResistor[]
   readonly leds: readonly ExtractedLed[]
+  readonly capacitors: readonly ExtractedCapacitor[]
   readonly diagnostics: readonly Diagnostic[]
 }
 
@@ -132,7 +150,7 @@ function isICLike(part: DipPart): part is DipPart & ICInstanceLike {
  * so moving or snapping boards never changes electrical connectivity.
  */
 export function extractNetlist(input: NetlistInput): Netlist {
-  const { boards, wires, parts, powerSources = [], resistors = [], leds = [] } = input
+  const { boards, wires, parts, powerSources = [], resistors = [], leds = [], capacitors = [] } = input
   const dsu = new DisjointSet<string>()
 
   // 1. Union internal breadboard metal strips.
@@ -232,6 +250,7 @@ export function extractNetlist(input: NetlistInput): Netlist {
     return {
       instanceId: ic.instanceId,
       def: ic.def,
+      initialState: ic.programmedState,
       pinToNet,
     }
   })
@@ -261,13 +280,22 @@ export function extractNetlist(input: NetlistInput): Netlist {
     }
   }
 
-  // 8. Bind LEDs.
+  // 8. Bind LEDs and Capacitors (capacitors are DC open-circuit, never unioned).
   const extractedLeds: ExtractedLed[] = []
   for (const led of leds) {
     const anodeNet = netAt(led.anode)
     const cathodeNet = netAt(led.cathode)
     if (anodeNet && cathodeNet) {
       extractedLeds.push({ id: led.id, anodeNet, cathodeNet })
+    }
+  }
+
+  const extractedCapacitors: ExtractedCapacitor[] = []
+  for (const cap of capacitors) {
+    const netA = netAt(cap.a)
+    const netB = netAt(cap.b)
+    if (netA && netB) {
+      extractedCapacitors.push({ id: cap.id, netA, netB, value: cap.value })
     }
   }
 
@@ -327,6 +355,7 @@ export function extractNetlist(input: NetlistInput): Netlist {
     powerSources: extractedPower,
     resistors: extractedResistors,
     leds: extractedLeds,
+    capacitors: extractedCapacitors,
     diagnostics,
   }
 }

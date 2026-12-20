@@ -24,11 +24,22 @@ export interface PinDef {
   readonly delayNs?: number
 }
 
+export interface RCTiming {
+  /** Real-world HIGH duration in nanoseconds: ln(2) * (R1 + R2) * C */
+  readonly tHighNs: number
+  /** Real-world LOW duration in nanoseconds: ln(2) * R2 * C */
+  readonly tLowNs: number
+  /** Resulting astable frequency in Hz: 1 / (tHigh + tLow) */
+  readonly frequencyHz: number
+}
+
 export interface EvalContext {
   /** Current simulation timestamp in nanoseconds. */
   readonly timeNs: number
   /** Optional runtime parameter (e.g. potentiometer wiper 0..1 for NE555). */
   readonly param?: number
+  /** Real-world RC timing extracted from resistors & capacitors wired to timer pins (NE555). */
+  readonly rcTiming?: RCTiming
 }
 
 export interface EvalResult<TState = undefined> {
@@ -58,6 +69,8 @@ export interface ICDef<TState = undefined> {
   readonly name: string
   readonly category: ICCategory
   readonly pinsPerSide: number
+  /** Pin-row spacing in breadboard pitches (0.1" units). 3 = standard 0.3" DIP (default), 6 = wide 0.6" DIP (e.g. AT28C16). */
+  readonly rowSpan?: 3 | 6
   readonly propagationDelayNs: number
   readonly pins: readonly PinDef[]
   readonly createState?: () => TState

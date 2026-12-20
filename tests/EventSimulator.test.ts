@@ -4,6 +4,7 @@ import { extractNetlist, type WireInput } from '../src/engine/NetlistExtractor'
 import { DipIC } from '../src/parts/DipIC'
 import { IC_74LS04 } from '../src/ics/74LS04'
 import { IC_74LS08 } from '../src/ics/74LS08'
+import { IC_NE555 } from '../src/ics/NE555'
 import type { ICDef, LogicLevel } from '../src/ics/types'
 import { RAIL_X, holeKey, type Board } from '../src/ui/Breadboard'
 
@@ -291,5 +292,96 @@ describe('EventSimulator', () => {
     expect(sim.stabilize()).toBe(true)
     expect(sim.getHoleState(holeKey('b1', ic.pinHole(2).x, ic.pinHole(2).y))).toBe('1')
     expect(sim.getDiagnostics().some((d) => d.code === 'BUS_CONTENTION')).toBe(false)
+  })
+
+  it('computes real-world NE555 astable RC timing from R1, R2 (including series pot), and C', () => {
+    const b = board()
+    const tmr = new DipIC(IC_NE555, 'u555')
+    tmr.x = 10
+    tmr.y = 12
+
+    // Ben Eater clock wiring:
+    // pin 8 (VCC) -> R1 (1kΩ) -> pin 7 (DISCH)
+    // pin 7 (DISCH) -> R2 (100kΩ) -> pin 6/2 (THRES/TRIG tied together)
+    // pin 6/2 -> C (1µF) -> pin 1 (GND)
+    // pin 4 (RESET̅) -> VCC
+    const nl = extractNetlist({
+      boards: [b],
+      wires: [
+        ...powerWiresFor(tmr),
+        { pts: [{ x: tmr.pinHole(4).x, y: 13 }, { x: RAIL_X[8], y: 1.5 }] }, // RESET̅ = HIGH
+        { pts: [{ x: tmr.pinHole(2).x, y: 13 }, { x: tmr.pinHole(6).x, y: 8 }] }, // TRIG <-> THRES
+      ],
+      parts: [tmr],
+      powerSources: [
+        { id: 'vcc', pos: VCC_HOLE, level: '1' },
+        { id: 'gnd', pos: GND_HOLE, level: '0' },
+      ],
+      resistors: [
+        { id: 'r1', a: { x: RAIL_X[10], y: 1.5 }, b: { x: tmr.pinHole(7).x, y: 7 }, ohms: 1000 },
+        { id: 'r2', a: { x: tmr.pinHole(7).x, y: 6 }, b: { x: tmr.pinHole(6).x, y: 7 }, ohms: 100000 },
+      ],
+      capacitors: [
+        { id: 'c1', a: { x: tmr.pinHole(2).x, y: 14 }, b: { x: RAIL_X[10], y: 2.5 }, value: '1uF' },
+      ],
+    })
+
+    const sim = new EventSimulator()
+    sim.loadNetlist(nl)
+    const timing = sim.getRCTiming('u555')
+    expect(timing).toBeDefined()
+    // tHigh = ln(2) * 101k * 1uF ≈ 70.008ms, tLow = ln(2) * 100k * 1uF ≈ 69.315ms, f ≈ 7.178 Hz
+    expect(timing!.tHighNs).toBeCloseTo(Math.LN2 * 101_000 * 1e-6 * 1e9, -4)
+    expect(timing!.tLowNs).toBeCloseTo(Math.LN2 * 100_000 * 1e-6 * 1e9, -4)
+    expect(timing!.frequencyHz).toBeGreaterThan(7.1)
+    expect(timing!.frequencyHz).toBeLessThan(7.3)
+
+    // Verify output toggles at the real RC periods (~70ms).
+    const outKey = holeKey('b1', tmr.pinHole(3).x, tmr.pinHole(3).y)
+    sim.advanceTo(10_000_000) // 10ms -> still initial LOW
+    expect(sim.getHoleState(outKey)).toBe('0')
+    sim.advanceTo(80_000_000) // 80ms (> 69.3ms tLow) -> toggled HIGH
+    expect(sim.getHoleState(outKey)).toBe('1')
+    sim.advanceTo(155_000_000) // 155ms (> 69.3ms + 70.0ms) -> toggled back LOW
+    expect(sim.getHoleState(outKey)).toBe('0')
+  })
+
+  it('computes LED brightness from series resistance and burns out when unresisted', () => {
+    const b = board()
+    // 4 LEDs across columns 2, 4, 6, 8:
+    // - led_burn: directly between +5V and GND (0Ω -> burned!)
+    // - led_bright: 220Ω series resistor (~13.6mA -> bright)
+    // - led_dim: 10kΩ series resistor (~0.3mA -> dim)
+    // - led_off: 1MΩ series resistor (~0.003mA -> off)
+    const nl = extractNetlist({
+      boards: [b],
+      wires: [],
+      parts: [],
+      powerSources: [
+        { id: 'vcc', pos: VCC_HOLE, level: '1' },
+        { id: 'gnd', pos: GND_HOLE, level: '0' },
+      ],
+      resistors: [
+        { id: 'r_220', a: { x: RAIL_X[2], y: 1.5 }, b: { x: 4, y: 5 }, ohms: 220 },
+        { id: 'r_10k', a: { x: RAIL_X[4], y: 1.5 }, b: { x: 6, y: 5 }, ohms: 10000 },
+        { id: 'r_1m', a: { x: RAIL_X[6], y: 1.5 }, b: { x: 8, y: 5 }, ohms: 1000000 },
+      ],
+      leds: [
+        { id: 'led_burn', anode: { x: RAIL_X[1], y: 1.5 }, cathode: { x: RAIL_X[1], y: 2.5 } },
+        { id: 'led_bright', anode: { x: 4, y: 6 }, cathode: { x: RAIL_X[2], y: 2.5 } },
+        { id: 'led_dim', anode: { x: 6, y: 6 }, cathode: { x: RAIL_X[4], y: 2.5 } },
+        { id: 'led_off', anode: { x: 8, y: 6 }, cathode: { x: RAIL_X[6], y: 2.5 } },
+      ],
+    })
+
+    const sim = new EventSimulator()
+    sim.loadNetlist(nl)
+    sim.stabilize()
+
+    expect(sim.getLedState('led_burn').status).toBe('burned')
+    expect(sim.getLedState('led_bright').status).toBe('lit')
+    expect(sim.getLedState('led_dim').status).toBe('lit')
+    expect(sim.getLedState('led_bright').brightness).toBeGreaterThan(sim.getLedState('led_dim').brightness)
+    expect(sim.getLedState('led_off').status).toBe('off')
   })
 })

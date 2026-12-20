@@ -42,6 +42,7 @@ export const IC_AT28C16: ICDef<StateAT28C16> = {
   name: '2K×8 Programmable EEPROM',
   category: 'memory',
   pinsPerSide: 12,
+  rowSpan: 6, // Wide 0.600" (600-mil) DIP-24 package (24P6) per Atmel AT28C16 datasheet
   propagationDelayNs: 150,
   pins: [
     { pin: 1, label: 'A7', role: 'INPUT' },

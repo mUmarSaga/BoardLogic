@@ -6,9 +6,12 @@ import type { ICDef, LogicLevel } from './types'
  * TI NE555P DIP-8 pinout: pin 1 = GND, pin 8 = VCC.
  *
  * - RESET̅ (pin 4): active-LOW reset; forces OUT=0 and DISCH=0, halting oscillation.
- * - TRIG (pin 2) & THRES (pin 6):
- *   - Both LOW or floating ('Z'): astable mode, toggling via `nextWakeupNs` with
- *     half-period scaled by `ctx.param` (0 = slowest 1000ns, 1 = fastest 100ns).
+ * - Real-world Astable RC Mode (when R1, R2, C are wired to pins 7, 6, 2):
+ *     t_high = ln(2) × (R1 + R2) × C
+ *     t_low  = ln(2) × R2 × C
+ *     f      = 1 / (t_high + t_low) ≈ 1.4427 / ((R1 + 2·R2) × C)
+ * - Fallback / Monostable Mode (when no RC network is attached):
+ *   - Both TRIG & THRES LOW or floating ('Z'): astable mode scaled by `ctx.param` (100ns–1000ns).
  *   - Driven monostable levels:
  *     - TRIG=0, THRES=1 -> set (OUT=1, DISCH='Z')
  *     - TRIG=1, THRES=1 -> reset (OUT=0, DISCH='0')
@@ -76,6 +79,28 @@ export const IC_NE555: ICDef<StateNE555> = {
 
     const trigRaw = inputs[2]
     const thresRaw = inputs[6]
+
+    // Real-world astable RC mode when R1, R2, and C are wired to pins 7, 6, 2.
+    if (ctx.rcTiming) {
+      const { tHighNs, tLowNs } = ctx.rcTiming
+      let nextHigh = state.outputHigh
+      // Rebase timestamp if the simulator clock restarted after a rewire or potentiometer turn.
+      let nextLastToggle = ctx.timeNs < state.lastToggleNs ? ctx.timeNs : state.lastToggleNs
+      const activeDuration = nextHigh ? tHighNs : tLowNs
+
+      if (ctx.timeNs >= nextLastToggle + activeDuration) {
+        nextHigh = !nextHigh
+        nextLastToggle = ctx.timeNs
+      }
+
+      const nextDuration = nextHigh ? tHighNs : tLowNs
+      return {
+        outputs: outputsFor(nextHigh),
+        nextState: { outputHigh: nextHigh, lastToggleNs: nextLastToggle },
+        nextWakeupNs: nextLastToggle + nextDuration,
+      }
+    }
+
     if (trigRaw === 'X' || thresRaw === 'X') {
       return {
         outputs: { 3: 'X', 7: 'X' },
@@ -98,13 +123,13 @@ export const IC_NE555: ICDef<StateNE555> = {
       }
     }
 
-    // Astable oscillation mode.
+    // Fallback astable oscillation mode (no external RC network wired).
     const halfPeriodNs = halfPeriodFromParam(ctx.param)
     let nextHigh = state.outputHigh
-    let nextLastToggle = state.lastToggleNs
+    let nextLastToggle = ctx.timeNs < state.lastToggleNs ? ctx.timeNs : state.lastToggleNs
 
-    if (ctx.timeNs >= state.lastToggleNs + halfPeriodNs) {
-      nextHigh = !state.outputHigh
+    if (ctx.timeNs >= nextLastToggle + halfPeriodNs) {
+      nextHigh = !nextHigh
       nextLastToggle = ctx.timeNs
     }
 

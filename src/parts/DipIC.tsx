@@ -10,13 +10,17 @@ export const nextICInstanceId = (defId: string): string => `${defId}-${++icInsta
  */
 export class DipIC extends DipPart {
   readonly instanceId: string
+  /** Optional initial/programmed state (e.g. AT28C16 EEPROM bytes). Synced into EventSimulator. */
+  programmedState?: unknown
 
   constructor(
     readonly def: AnyICDef,
     instanceId?: string,
+    programmedState?: unknown,
   ) {
-    super(def.pinsPerSide)
+    super(def.pinsPerSide, def.rowSpan ?? 3)
     this.instanceId = instanceId ?? nextICInstanceId(def.id)
+    this.programmedState = programmedState ?? def.createState?.()
   }
 
   /** Return the 1-based pin metadata for a physical pin number. */
@@ -25,7 +29,11 @@ export class DipIC extends DipPart {
   }
 
   clone(): DipIC {
-    const copy = new DipIC(this.def)
+    const clonedState =
+      this.programmedState !== undefined && this.def.cloneState
+        ? this.def.cloneState(this.programmedState)
+        : this.programmedState
+    const copy = new DipIC(this.def, undefined, clonedState)
     copy.x = this.x
     copy.y = this.y
     return copy
@@ -33,12 +41,15 @@ export class DipIC extends DipPart {
 
   body() {
     const n = this.pinsPerSide
+    const span = this.rowSpan
     const width = n
     const bodyLeft = -0.5
-    const bodyTop = -2.85
-    const bodyHeight = 2.7
+    const bodyTop = -span + 0.15
+    const bodyHeight = span - 0.3
     const centerX = (n - 1) / 2
     const centerY = bodyTop + bodyHeight / 2
+    const notchR = span >= 6 ? 0.65 : 0.42
+    const fontSize = span >= 6 ? Math.min(1.15, Math.max(0.7, width / 9)) : Math.min(0.85, Math.max(0.55, width / 9.5))
 
     return (
       <g>
@@ -53,10 +64,10 @@ export class DipIC extends DipPart {
           opacity={0.4}
         />
 
-        {/* Silver DIP legs along row e (top, y=-3) and row f (bottom, y=0) */}
+        {/* Silver DIP legs along top row (y=-span) and bottom row (y=0) */}
         {Array.from({ length: n }, (_, i) => (
           <g key={i}>
-            <rect x={i - 0.16} y={-3.22} width={0.32} height={0.5} rx={0.05} fill="#cbd5e1" stroke="#475569" strokeWidth={0.03} />
+            <rect x={i - 0.16} y={-span - 0.22} width={0.32} height={0.5} rx={0.05} fill="#cbd5e1" stroke="#475569" strokeWidth={0.03} />
             <rect x={i - 0.16} y={-0.28} width={0.32} height={0.5} rx={0.05} fill="#cbd5e1" stroke="#475569" strokeWidth={0.03} />
           </g>
         ))}
@@ -87,19 +98,19 @@ export class DipIC extends DipPart {
 
         {/* Orientation notch on left edge */}
         <path
-          d={`M ${bodyLeft} ${centerY - 0.42} A 0.42 0.42 0 0 1 ${bodyLeft} ${centerY + 0.42}`}
+          d={`M ${bodyLeft} ${centerY - notchR} A ${notchR} ${notchR} 0 0 1 ${bodyLeft} ${centerY + notchR}`}
           fill="#101216"
         />
 
         {/* Pin 1 dimple (bottom-left) */}
-        <circle cx={0} cy={-0.62} r={0.18} fill="#3f444c" />
+        <circle cx={0} cy={-0.62} r={span >= 6 ? 0.24 : 0.18} fill="#3f444c" />
 
         {/* Laser-etched IC part label */}
         <text
           x={centerX}
-          y={centerY + 0.22}
+          y={centerY + fontSize * 0.3}
           textAnchor="middle"
-          fontSize={Math.min(0.85, Math.max(0.55, width / 9.5))}
+          fontSize={fontSize}
           fontWeight={600}
           fill="#cbd5e1"
           fontFamily="ui-monospace, monospace"
