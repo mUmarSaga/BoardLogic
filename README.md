@@ -125,8 +125,87 @@ Copy [`src/ics/74LS04.ts`](./src/ics/74LS04.ts) as the template, register each n
 
 **Memory & Timer**
 - [x] `74189` — 64-Bit (`16×4`) Random Access Memory (`DIP-16`)
-- [x] `28C16` (`AT28C16`) — `2K×8` Programmable EEPROM (`DIP-24`)
-- [x] `555` (`NE555`) — Astable / Monostable Timer IC (`DIP-8`, uses `nextWakeupNs`)
+- [x] `28C16` (`AT28C16`) — `2K×8` Programmable EEPROM (`DIP-24`, `rowSpan: 6`)
+- [x] `555` (`NE555`) — Astable / Monostable Timer IC (`DIP-8`, real RC timing)
+
+### 📋 Phase 2: Extended IC Catalog (Assigned to Bilal Raza)
+
+> For wide `0.6"` packages (`DIP-24` / `DIP-28`), set `rowSpan: 6` on the `ICDef` (see [`src/ics/AT28C16.ts`](./src/ics/AT28C16.ts)). Every new IC must be registered in [`src/ics/index.ts`](./src/ics/index.ts) with a matching unit test passing `npm test`.
+
+**EEPROMs & Static RAMs (Wide `rowSpan: 6`)**
+- [ ] `AT28C64` — `8K×8` Parallel EEPROM (`DIP-28`, `rowSpan: 6`)
+- [ ] `AT28C128` — `16K×8` Parallel EEPROM (`DIP-28`, `rowSpan: 6`)
+- [ ] `AT28C256` — `32K×8` Parallel EEPROM (`DIP-28`, `rowSpan: 6`)
+- [ ] `AT28C512` — `64K×8` Parallel EEPROM (`DIP-28`, `rowSpan: 6`)
+- [ ] `6264` (`HM6264`) — `8K×8` Static RAM (`DIP-28`, `rowSpan: 6`)
+- [ ] `62256` (`HM62256`) — `32K×8` Static RAM (`DIP-28`, `rowSpan: 6`)
+
+**Extended 74LS Logic Gates**
+- [ ] `74LS01` — Quad 2-Input NAND Gate, Open-Collector (`DIP-14`)
+- [ ] `74LS03` — Quad 2-Input NAND Gate, Open-Collector (`DIP-14`)
+- [ ] `74LS10` — Triple 3-Input NAND Gate (`DIP-14`)
+- [ ] `74LS11` — Triple 3-Input AND Gate (`DIP-14`)
+- [ ] `74LS14` — Hex Schmitt-Trigger Inverter (`DIP-14`)
+- [ ] `74LS20` — Dual 4-Input NAND Gate (`DIP-14`)
+- [ ] `74LS21` — Dual 4-Input AND Gate (`DIP-14`)
+- [ ] `74LS27` — Triple 3-Input NOR Gate (`DIP-14`)
+- [ ] `74LS30` — Single 8-Input NAND Gate (`DIP-14`)
+- [ ] `74LS266` — Quad 2-Input XNOR Gate (`DIP-14`)
+
+**Flip-Flops, Latches & Registers**
+- [ ] `74LS73` — Dual JK Flip-Flop with Clear (`DIP-14`)
+- [ ] `74LS74` — Dual D-Type Positive-Edge Flip-Flop with Preset & Clear (`DIP-14`)
+- [ ] `74LS75` — 4-Bit Bistable D Latch (`DIP-16`)
+- [ ] `74LS76` — Dual JK Flip-Flop with Preset & Clear (`DIP-16`)
+- [ ] `74LS112` — Dual JK Negative-Edge Flip-Flop with Preset & Clear (`DIP-16`)
+- [ ] `74LS174` — Hex D-Type Flip-Flop with Clear (`DIP-16`)
+- [ ] `74LS175` — Quad D-Type Flip-Flop with Complementary Outputs (`DIP-16`)
+- [ ] `74LS279` — Quad S̅-R̅ Latch (`DIP-16`)
+- [ ] `74LS373` — Octal Transparent D-Type Latch with Tri-State Outputs (`DIP-20`)
+- [ ] `74LS374` — Octal D-Type Edge-Triggered Flip-Flop with Tri-State Outputs (`DIP-20`)
+- [ ] `74LS377` — Octal D-Type Flip-Flop with Clock Enable (`DIP-20`)
+
+**Shift Registers & Counters**
+- [ ] `74LS90` — Decade (BCD) Ripple Counter (`DIP-14`)
+- [ ] `74LS92` — Divide-by-12 Ripple Counter (`DIP-14`)
+- [ ] `74LS93` — 4-Bit Binary Ripple Counter (`DIP-14`)
+- [ ] `74LS160` — Synchronous Decade Counter with Async Clear (`DIP-16`)
+- [ ] `74LS162` — Synchronous Decade Counter with Sync Clear (`DIP-16`)
+- [ ] `74LS163` — 4-Bit Synchronous Binary Counter with Sync Clear (`DIP-16`)
+- [ ] `74LS164` — 8-Bit Serial-In / Parallel-Out Shift Register (`DIP-14`)
+- [ ] `74LS165` — 8-Bit Parallel-In / Serial-Out Shift Register (`DIP-16`)
+- [ ] `74LS166` — 8-Bit Parallel-Load Shift Register (`DIP-16`)
+- [ ] `74LS190` — Synchronous Up/Down BCD Decade Counter (`DIP-16`)
+- [ ] `74LS191` — Synchronous Up/Down 4-Bit Binary Counter (`DIP-16`)
+- [ ] `74LS192` — Synchronous Up/Down Dual-Clock BCD Counter (`DIP-16`)
+- [ ] `74LS193` — Synchronous Up/Down Dual-Clock 4-Bit Binary Counter (`DIP-16`)
+- [ ] `74LS194` — 4-Bit Bidirectional Universal Shift Register (`DIP-16`)
+- [ ] `74LS393` — Dual 4-Bit Binary Ripple Counter (`DIP-14`)
+- [ ] `74LS595` — 8-Bit Shift Register with Output Latches & Tri-State (`DIP-16`)
+
+**Decoders, Encoders & Multiplexers**
+- [ ] `74LS42` — 4-to-10 BCD-to-Decimal Decoder (`DIP-16`)
+- [ ] `74LS47` — BCD-to-7-Segment Decoder/Driver, Active-LOW for Common-Anode (`DIP-16`)
+- [ ] `74LS48` — BCD-to-7-Segment Decoder/Driver, Active-HIGH for Common-Cathode (`DIP-16`)
+- [ ] `74LS147` — 10-to-4 Priority Encoder (`DIP-16`)
+- [ ] `74LS148` — 8-to-3 Priority Encoder (`DIP-16`)
+- [ ] `74LS151` — 8-to-1 Data Selector / Multiplexer (`DIP-16`)
+- [ ] `74LS153` — Dual 4-to-1 Data Selector / Multiplexer (`DIP-16`)
+- [ ] `74LS154` — 4-to-16 Line Decoder / Demultiplexer (`DIP-24`, `rowSpan: 6`)
+- [ ] `74LS158` — Quad 2-to-1 Inverted Data Selector / Multiplexer (`DIP-16`)
+- [ ] `74LS251` — 8-to-1 Multiplexer with Tri-State Outputs (`DIP-16`)
+- [ ] `74LS257` — Quad 2-to-1 Multiplexer with Tri-State Outputs (`DIP-16`)
+
+**Buffers, Bus Drivers, Comparators & ALU**
+- [ ] `74LS125` — Quad Bus Buffer Gate with Active-LOW Tri-State (`DIP-14`)
+- [ ] `74LS126` — Quad Bus Buffer Gate with Active-HIGH Tri-State (`DIP-14`)
+- [ ] `74LS240` — Octal Inverting Buffer / Line Driver with Tri-State (`DIP-20`)
+- [ ] `74LS241` — Octal Non-Inverting Buffer / Line Driver with Tri-State (`DIP-20`)
+- [ ] `74LS244` — Octal Buffer / Line Driver with Tri-State (`DIP-20`)
+- [ ] `74LS83` — 4-Bit Binary Full Adder with Fast Carry (`DIP-16`)
+- [ ] `74LS85` — 4-Bit Magnitude Comparator (`DIP-16`)
+- [ ] `74LS181` — 4-Bit Arithmetic Logic Unit (`DIP-24`, `rowSpan: 6`)
+- [ ] `74LS688` — 8-Bit Magnitude / Identity Comparator (`DIP-20`)
 
 ---
 
