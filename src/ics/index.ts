@@ -19,6 +19,7 @@ import { IC_AT28C16 } from './AT28C16'
 import { IC_AT28C64 } from './AT28C64'
 import { IC_AT28C128 } from './AT28C128'
 import { IC_AT28C256 } from './AT28C256'
+import { IC_AT28C512 } from './AT28C512'
 import { IC_NE555 } from './NE555'
 
 export type { ICDef, AnyICDef, PinDef, PinRole, ICCategory, EvalContext, EvalResult, LogicLevel } from './types'
@@ -48,6 +49,7 @@ const IC_LIST: readonly AnyICDef[] = [
   IC_AT28C64,
   IC_AT28C128,
   IC_AT28C256,
+  IC_AT28C512,
   IC_NE555,
 ]
 
