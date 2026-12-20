@@ -55,6 +55,7 @@ import { IC_74LS193 } from './74LS193'
 import { IC_74LS194 } from './74LS194'
 import { IC_74LS240 } from './74LS240'
 import { IC_74LS241 } from './74LS241'
+import { IC_74LS244 } from './74LS244'
 import { IC_74LS245 } from './74LS245'
 import { IC_74LS251 } from './74LS251'
 import { IC_74LS257 } from './74LS257'
@@ -139,6 +140,7 @@ const IC_LIST: readonly AnyICDef[] = [
   IC_74LS194,
   IC_74LS240,
   IC_74LS241,
+  IC_74LS244,
   IC_74LS245,
   IC_74LS251,
   IC_74LS257,
