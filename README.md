@@ -111,22 +111,22 @@ Copy [`src/ics/74LS04.ts`](./src/ics/74LS04.ts) as the template, register each n
 - [x] `74LS86` — Quad 2-Input XOR Gate (`DIP-14`)
 
 **Decoders & Multiplexers**
-- [ ] `74LS138` — 3-to-8 Line Decoder (`DIP-16`)
-- [ ] `74LS139` — Dual 2-to-4 Line Decoder (`DIP-16`)
-- [ ] `74LS157` — Quad 2-to-1 Line Data Selector / Multiplexer (`DIP-16`)
+- [x] `74LS138` — 3-to-8 Line Decoder (`DIP-16`)
+- [x] `74LS139` — Dual 2-to-4 Line Decoder (`DIP-16`)
+- [x] `74LS157` — Quad 2-to-1 Line Data Selector / Multiplexer (`DIP-16`)
 
 **Flip-Flops, Registers, Counters & ALU**
-- [ ] `74LS107` — Dual JK Flip-Flop (`DIP-14`) *(Note: replaces `74LS76` from the videos; verify `74LS107` datasheet pinout)*
-- [ ] `74LS161` — 4-Bit Synchronous Binary Counter (`DIP-16`)
-- [ ] `74LS173` — 4-Bit D-Type Register with Tri-State Outputs (`DIP-16`)
-- [ ] `74LS245` — Octal Bus Transceiver (`DIP-20`, uses `BIDIRECTIONAL` pins)
-- [ ] `74LS273` — Octal D Flip-Flop (`DIP-20`)
-- [ ] `74LS283` — 4-Bit Binary Full Adder (`DIP-16`)
+- [x] `74LS107` — Dual JK Flip-Flop (`DIP-14`) *(Note: replaces `74LS76` from the videos; verify `74LS107` datasheet pinout)*
+- [x] `74LS161` — 4-Bit Synchronous Binary Counter (`DIP-16`)
+- [x] `74LS173` — 4-Bit D-Type Register with Tri-State Outputs (`DIP-16`)
+- [x] `74LS245` — Octal Bus Transceiver (`DIP-20`, uses `BIDIRECTIONAL` pins)
+- [x] `74LS273` — Octal D Flip-Flop (`DIP-20`)
+- [x] `74LS283` — 4-Bit Binary Full Adder (`DIP-16`)
 
 **Memory & Timer**
-- [ ] `74189` — 64-Bit (`16×4`) Random Access Memory (`DIP-16`)
-- [ ] `28C16` (`AT28C16`) — `2K×8` Programmable EEPROM (`DIP-24`)
-- [ ] `555` (`NE555`) — Astable / Monostable Timer IC (`DIP-8`, uses `nextWakeupNs`)
+- [x] `74189` — 64-Bit (`16×4`) Random Access Memory (`DIP-16`)
+- [x] `28C16` (`AT28C16`) — `2K×8` Programmable EEPROM (`DIP-24`)
+- [x] `555` (`NE555`) — Astable / Monostable Timer IC (`DIP-8`, uses `nextWakeupNs`)
 
 ---
 

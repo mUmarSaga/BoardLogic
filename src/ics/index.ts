@@ -5,6 +5,18 @@ import { IC_74LS04 } from './74LS04'
 import { IC_74LS08 } from './74LS08'
 import { IC_74LS32 } from './74LS32'
 import { IC_74LS86 } from './74LS86'
+import { IC_74LS138 } from './74LS138'
+import { IC_74LS139 } from './74LS139'
+import { IC_74LS157 } from './74LS157'
+import { IC_74LS107 } from './74LS107'
+import { IC_74LS161 } from './74LS161'
+import { IC_74LS173 } from './74LS173'
+import { IC_74LS245 } from './74LS245'
+import { IC_74LS273 } from './74LS273'
+import { IC_74LS283 } from './74LS283'
+import { IC_74189 } from './74189'
+import { IC_AT28C16 } from './AT28C16'
+import { IC_NE555 } from './NE555'
 
 export type { ICDef, AnyICDef, PinDef, PinRole, ICCategory, EvalContext, EvalResult, LogicLevel } from './types'
 
@@ -19,6 +31,18 @@ const IC_LIST: readonly AnyICDef[] = [
   IC_74LS08,
   IC_74LS32,
   IC_74LS86,
+  IC_74LS138,
+  IC_74LS139,
+  IC_74LS157,
+  IC_74LS107,
+  IC_74LS161,
+  IC_74LS173,
+  IC_74LS245,
+  IC_74LS273,
+  IC_74LS283,
+  IC_74189,
+  IC_AT28C16,
+  IC_NE555,
 ]
 
 export const IC_REGISTRY: ReadonlyMap<string, AnyICDef> = new Map(IC_LIST.map((ic) => [ic.id, ic]))
