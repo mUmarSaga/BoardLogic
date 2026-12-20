@@ -14,13 +14,15 @@ export const colX = (c: number) => 2 + c
 
 // Each rail: 10 groups of 5 holes with a 1-pitch gap between groups (electrically one continuous 50-hole strip).
 export const RAIL_X = Array.from({ length: 50 }, (_, i) => 4 + Math.floor(i / 5) * 6 + (i % 5))
+// Ben Eater / 180°-rotated rail orientation: − (blue) on top, + (red) on bottom of each rail.
+// That puts + closest to IC VCC (top) and − closest to IC GND (bottom), and aligns shared rails when stacked.
 export const TOP_RAILS = [
-  { y: 1.5, sign: '+' },
-  { y: 2.5, sign: '−' },
+  { y: 1.5, sign: '−' },
+  { y: 2.5, sign: '+' },
 ]
 export const BOTTOM_RAILS = [
-  { y: 19.5, sign: '+' },
-  { y: 20.5, sign: '−' },
+  { y: 19.5, sign: '−' },
+  { y: 20.5, sign: '+' },
 ]
 
 export type Pt = { x: number; y: number }
@@ -227,8 +229,8 @@ function railStripe(y: number, color: string) {
 const TOP_RAIL_GEO = (
   <g>
     <line x1={0.8} x2={BOARD_W - 0.8} y1={RAIL_H} y2={RAIL_H} stroke="#e0dacd" strokeWidth={0.1} />
-    {railStripe(0.75, '#d9473f')}
-    {railStripe(3.25, '#3d6fd1')}
+    {railStripe(0.75, '#3d6fd1')}
+    {railStripe(3.25, '#d9473f')}
     {TOP_RAILS.map(({ y, sign }) => (
       <g key={y}>
         <text {...label} x={1.6} y={y + 0.2} fill={sign === '+' ? '#d9473f' : '#3d6fd1'}>{sign}</text>
@@ -242,8 +244,8 @@ const TOP_RAIL_GEO = (
 const BOTTOM_RAIL_GEO = (
   <g>
     <line x1={0.8} x2={BOARD_W - 0.8} y1={BOARD_H - RAIL_H} y2={BOARD_H - RAIL_H} stroke="#e0dacd" strokeWidth={0.1} />
-    {railStripe(18.75, '#d9473f')}
-    {railStripe(21.25, '#3d6fd1')}
+    {railStripe(18.75, '#3d6fd1')}
+    {railStripe(21.25, '#d9473f')}
     {BOTTOM_RAILS.map(({ y, sign }) => (
       <g key={y}>
         <text {...label} x={1.6} y={y + 0.2} fill={sign === '+' ? '#d9473f' : '#3d6fd1'}>{sign}</text>
@@ -259,24 +261,30 @@ const CENTER_GEO = (
     {/* Center ravine */}
     <rect x={0.8} y={10.1} width={BOARD_W - 1.6} height={0.8} rx={0.3} fill="#d9d3c4" />
 
-    {/* Terminal strips */}
+    {/* Terminal strips: left reads a→j top-to-bottom, right reads a→j bottom-to-top (like real reversible breadboards) */}
     {Array.from({ length: 10 }, (_, r) => (
       <g key={r}>
         <text {...label} x={0.9} y={rowY(r) + 0.2}>{ROWS[r]}</text>
-        <text {...label} x={65.1} y={rowY(r) + 0.2}>{ROWS[r]}</text>
+        <text {...label} x={65.1} y={rowY(r) + 0.2}>{ROWS[9 - r]}</text>
         {Array.from({ length: COLS }, (_, c) => hole(colX(c), rowY(r), `${r}-${c}`))}
       </g>
     ))}
 
-    {/* Column numbers: 1 and every 5th, like the real thing */}
-    {Array.from({ length: COLS }, (_, c) =>
-      c === 0 || (c + 1) % 5 === 0 ? (
+    {/* Column numbers: top counts 1..60 left→right, bottom counts 1..60 right→left */}
+    {Array.from({ length: COLS }, (_, c) => {
+      const topNum = c + 1
+      const botNum = COLS - c
+      return (
         <g key={c}>
-          <text {...label} x={colX(c)} y={4.5}>{c + 1}</text>
-          <text {...label} x={colX(c)} y={17.05}>{c + 1}</text>
+          {(topNum === 1 || topNum % 5 === 0) && (
+            <text {...label} x={colX(c)} y={4.5}>{topNum}</text>
+          )}
+          {(botNum === 1 || botNum % 5 === 0) && (
+            <text {...label} x={colX(c)} y={17.05}>{botNum}</text>
+          )}
         </g>
-      ) : null,
-    )}
+      )
+    })}
   </g>
 )
 
