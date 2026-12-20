@@ -126,7 +126,7 @@ Copy [`src/ics/74LS04.ts`](./src/ics/74LS04.ts) as the template, register each n
 **Memory & Timer**
 - [x] `74189` — 64-Bit (`16×4`) Random Access Memory (`DIP-16`)
 - [x] `28C16` (`AT28C16`) — `2K×8` Programmable EEPROM (`DIP-24`)
-- [ ] `555` (`NE555`) — Astable / Monostable Timer IC (`DIP-8`, uses `nextWakeupNs`)
+- [x] `555` (`NE555`) — Astable / Monostable Timer IC (`DIP-8`, uses `nextWakeupNs`)
 
 ---
 
