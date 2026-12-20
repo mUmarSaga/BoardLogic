@@ -121,7 +121,7 @@ Copy [`src/ics/74LS04.ts`](./src/ics/74LS04.ts) as the template, register each n
 - [x] `74LS173` — 4-Bit D-Type Register with Tri-State Outputs (`DIP-16`)
 - [x] `74LS245` — Octal Bus Transceiver (`DIP-20`, uses `BIDIRECTIONAL` pins)
 - [x] `74LS273` — Octal D Flip-Flop (`DIP-20`)
-- [ ] `74LS283` — 4-Bit Binary Full Adder (`DIP-16`)
+- [x] `74LS283` — 4-Bit Binary Full Adder (`DIP-16`)
 
 **Memory & Timer**
 - [ ] `74189` — 64-Bit (`16×4`) Random Access Memory (`DIP-16`)
