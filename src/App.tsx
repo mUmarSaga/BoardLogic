@@ -43,9 +43,11 @@ import type { LogicLevel } from './engine/logic'
 import { EepromModal } from './ui/EepromModal'
 import { Sidebar, type PlaceTool } from './ui/Sidebar'
 import { SchematicView } from './ui/SchematicView'
+import { WaveformPanel, type WaveformChannel } from './ui/WaveformPanel'
 import { buildSchematicLayout } from './engine/SchematicLayout'
 import { deserializeCircuit, serializeCircuit } from './utils/circuitIO'
 import { HistoryManager } from './utils/HistoryManager'
+import { CircularBuffer } from './dsa/CircularBuffer'
 
 // Camera: screen = world * k + (x, y). World units are breadboard pitches (0.1").
 type View = { x: number; y: number; k: number }
@@ -217,11 +219,16 @@ function WireView({
   )
 }
 
+const WAVEFORM_CAPACITY = 80
+
 export default function App() {
   const ref = useRef<HTMLDivElement>(null)
   const simRef = useRef<EventSimulator>(new EventSimulator())
   const historyRef = useRef<HistoryManager>(new HistoryManager(60))
+  const waveBuffersRef = useRef<Map<string, { label: string; buf: CircularBuffer<LogicLevel> }>>(new Map())
   const [, setHistoryTick] = useState(0)
+  const [waveTick, setWaveTick] = useState(0)
+  const [showWaveforms, setShowWaveforms] = useState(false)
 
   const [boards, setBoards] = useState<Board[]>(() => [makeBoard(0, 0, 'b1')])
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null)
@@ -317,12 +324,57 @@ export default function App() {
   const boardDrag = useRef<BoardDrag | null>(null)
   const spaceDown = useRef(false)
 
+  const recordWaveformSample = (nl: Netlist, snap: SimulatorSnapshot) => {
+    const map = waveBuffersRef.current
+    const activeIds = new Set<string>()
+
+    // Track every IC OUTPUT pin (e.g. NE555 OUT, 74LS161 QA..QD, 74LS04 1Y..6Y)
+    for (const ic of nl.ics) {
+      for (const pinDef of ic.def.pins) {
+        if (pinDef.role !== 'OUTPUT') continue
+        const netId = ic.pinToNet[pinDef.pin]
+        if (!netId) continue
+        // Only auto-track pins that are either wired or on timer/counter/register chips
+        const wired = (nl.netToHoles.get(netId)?.length ?? 0) > 5
+        if (!wired && ic.def.category !== 'timer') continue
+        const id = `${ic.instanceId}:${pinDef.pin}`
+        activeIds.add(id)
+        let entry = map.get(id)
+        if (!entry) {
+          entry = { label: `${ic.def.id} · ${pinDef.label}`, buf: new CircularBuffer<LogicLevel>(WAVEFORM_CAPACITY) }
+          map.set(id, entry)
+        }
+        entry.buf.push(snap.netStates.get(netId) ?? 'Z')
+      }
+    }
+
+    // Track every LED anode
+    for (const led of nl.leds) {
+      const id = `led:${led.id}`
+      activeIds.add(id)
+      let entry = map.get(id)
+      if (!entry) {
+        entry = { label: `LED · ${led.id}`, buf: new CircularBuffer<LogicLevel>(WAVEFORM_CAPACITY) }
+        map.set(id, entry)
+      }
+      entry.buf.push(snap.netStates.get(led.anodeNet) ?? 'Z')
+    }
+
+    // Prune channels whose components were removed
+    for (const key of [...map.keys()]) {
+      if (!activeIds.has(key)) map.delete(key)
+    }
+    setWaveTick((t) => t + 1)
+  }
+
   // Live simulation runs ONLY in Simulating mode; Switching back to Editing turns simulation off cleanly.
   useEffect(() => {
     if (!simRunning) {
       for (const p of parts) {
         if (p instanceof SevenSegDisplay) p.clearLit()
       }
+      waveBuffersRef.current.clear()
+      setWaveTick((t) => t + 1)
       setSimData(null)
       setShowDiags(false)
       return
@@ -362,6 +414,7 @@ export default function App() {
         })
       }
     }
+    recordWaveformSample(nl, snap)
     setSimData({ netlist: nl, snapshot: snap })
   }, [boards, wires, parts, powerPins, resistors, pots, slideSwitches, leds, capacitors, simRunning, simRev])
 
@@ -384,6 +437,7 @@ export default function App() {
             })
           }
         }
+        recordWaveformSample(prev.netlist, snap)
         return { ...prev, snapshot: snap }
       })
     }, 50)
@@ -653,6 +707,16 @@ export default function App() {
   }
 
   const eeproms = useMemo(() => parts.filter(isMemoryIC), [parts])
+
+  const waveformChannels: WaveformChannel[] = useMemo(() => {
+    void waveTick
+    return [...waveBuffersRef.current.entries()].map(([id, entry]) => ({
+      id,
+      label: entry.label,
+      samples: entry.buf.toArray(),
+      capacity: entry.buf.capacity,
+    }))
+  }, [waveTick])
 
   const schematic = useMemo(() => {
     if (viewMode !== 'schematic') return null
@@ -1533,6 +1597,18 @@ export default function App() {
           <span>{simRunning ? '■ Stop' : '▶ Simulate'}</span>
         </button>
 
+        <button
+          title="Open live Digital Logic Analyzer waveforms (CircularBuffer)"
+          className={`rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
+            showWaveforms
+              ? 'bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/50'
+              : 'bg-white/[0.06] text-slate-300 hover:bg-white/12 hover:text-white'
+          }`}
+          onClick={() => setShowWaveforms((v) => !v)}
+        >
+          Waveforms
+        </button>
+
         {eeproms.length > 0 && (
           <button
             className="rounded-lg bg-sky-500/20 px-2.5 py-1.5 font-medium text-sky-200 ring-1 ring-sky-400/40 hover:bg-sky-500/30"
@@ -1697,6 +1773,20 @@ export default function App() {
         >
           {toast.text}
         </div>
+      )}
+
+      {/* Live Digital Logic Analyzer / Waveform Viewer (CircularBuffer) */}
+      {showWaveforms && (
+        <WaveformPanel
+          channels={waveformChannels}
+          simRunning={simRunning}
+          capacity={WAVEFORM_CAPACITY}
+          onClear={() => {
+            for (const entry of waveBuffersRef.current.values()) entry.buf.clear()
+            setWaveTick((t) => t + 1)
+          }}
+          onClose={() => setShowWaveforms(false)}
+        />
       )}
 
       {/* Memory (EEPROM / SRAM) Programmer Modal */}
