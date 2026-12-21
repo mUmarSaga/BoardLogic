@@ -42,6 +42,8 @@ import { EventSimulator, type SimulatorSnapshot } from './engine/EventSimulator'
 import type { LogicLevel } from './engine/logic'
 import { EepromModal } from './ui/EepromModal'
 import { Sidebar, type PlaceTool } from './ui/Sidebar'
+import { SchematicView } from './ui/SchematicView'
+import { buildSchematicLayout } from './engine/SchematicLayout'
 import { deserializeCircuit, serializeCircuit } from './utils/circuitIO'
 import { HistoryManager } from './utils/HistoryManager'
 
@@ -245,6 +247,7 @@ export default function App() {
   const [dragVisual, setDragVisual] = useState<{ boardId: string; valid: boolean; guides: SnapGuide[] } | null>(null)
 
   // Explicit two-mode workflow: Editing (default, sim OFF) vs Simulating (Play pressed)
+  const [viewMode, setViewMode] = useState<'breadboard' | 'schematic'>('breadboard')
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [simRunning, setSimRunning] = useState(false)
   const [simRev, setSimRev] = useState(0)
@@ -390,6 +393,7 @@ export default function App() {
   // React registers wheel listeners as passive, so preventDefault needs a native listener.
   useEffect(() => {
     const onWheel = (e: WheelEvent) => {
+      if (viewMode === 'schematic') return
       if ((e.target as HTMLElement | null)?.closest('[data-ui-scroll]')) return
       e.preventDefault()
       setView((v) => {
@@ -401,7 +405,7 @@ export default function App() {
     const el = ref.current!
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [])
+  }, [viewMode])
 
   const restoreBoardDrag = (drag: BoardDrag) => {
     setBoards((bs) => bs.map((b) => (b.id === drag.boardId ? drag.origBoard : b)))
@@ -649,6 +653,36 @@ export default function App() {
   }
 
   const eeproms = useMemo(() => parts.filter(isMemoryIC), [parts])
+
+  const schematic = useMemo(() => {
+    if (viewMode !== 'schematic') return null
+    if (simData) {
+      return buildSchematicLayout(simData.netlist, simData.snapshot.netStates)
+    }
+    const potResistors = pots.flatMap((pot) => {
+      const [a, w, b] = potPins(pot.pos)
+      const rAW = Math.max(100, Math.round(pot.maxOhms * pot.wiper))
+      const rWB = Math.max(100, Math.round(pot.maxOhms * (1 - pot.wiper)))
+      return [
+        { id: `${pot.id}_aw`, a, b: w, ohms: rAW },
+        { id: `${pot.id}_wb`, a: w, b, ohms: rWB },
+      ]
+    })
+    const slideWires = slideSwitches.map((sw) => {
+      const [left, center, right] = potPins(sw.pos)
+      return { pts: sw.side === 'left' ? [left, center] : [center, right] }
+    })
+    const nl = extractNetlist({
+      boards,
+      wires: [...wires, ...slideWires],
+      parts,
+      powerSources: powerPins,
+      resistors: [...resistors, ...potResistors],
+      leds,
+      capacitors,
+    })
+    return buildSchematicLayout(nl)
+  }, [viewMode, simData, boards, wires, parts, powerPins, resistors, pots, slideSwitches, leds, capacitors])
 
   const openEepromProgrammer = (ic: DipIC) => {
     const live = simRef.current.getICState<ByteMemoryState>(ic.instanceId)
@@ -1098,7 +1132,10 @@ export default function App() {
         if (h && path.length === 1 && !same(h, path[0])) finish(h)
       }}
     >
-      <svg className="h-full w-full">
+      {viewMode === 'schematic' && schematic ? (
+        <SchematicView schematic={schematic} simRunning={simRunning} />
+      ) : (
+        <svg className="h-full w-full">
         <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
           {boards.map((b) => {
             const isSelected = !simRunning && !removing && selectedBoardId === b.id
@@ -1376,12 +1413,37 @@ export default function App() {
           ))}
         </g>
       </svg>
+      )}
 
-      {/* Top-Left Title + Mode Pill */}
-      <div className="pointer-events-none fixed left-4 top-4 flex items-center gap-2.5">
-        <span className="font-semibold tracking-wide text-slate-200">BoardLogic</span>
+      {/* Top-Left Title + View Mode Switch + Sim Pill */}
+      <div
+        className="fixed left-4 top-4 z-30 flex items-center gap-2.5"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <span className="pointer-events-none font-semibold tracking-wide text-slate-200">BoardLogic</span>
+        <div className="flex rounded-lg border border-white/10 bg-[#14171d]/90 p-0.5 text-[11px] backdrop-blur">
+          <button
+            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+              viewMode === 'breadboard' ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-slate-200'
+            }`}
+            onClick={() => setViewMode('breadboard')}
+          >
+            Breadboard
+          </button>
+          <button
+            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+              viewMode === 'schematic' ? 'bg-sky-500/30 text-sky-200' : 'text-slate-400 hover:text-slate-200'
+            }`}
+            onClick={() => {
+              clearTools()
+              setViewMode('schematic')
+            }}
+          >
+            Schematic
+          </button>
+        </div>
         <span
-          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+          className={`pointer-events-none rounded-full px-2 py-0.5 text-[11px] font-medium ${
             simRunning
               ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
               : 'bg-white/8 text-slate-400 ring-1 ring-white/10'
@@ -1526,8 +1588,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Left Categorized & Searchable Sidebar (Editing mode only) */}
-      {!simRunning && (
+      {/* Left Categorized & Searchable Sidebar (Breadboard Editing mode only) */}
+      {viewMode === 'breadboard' && !simRunning && (
         <Sidebar
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
@@ -1596,14 +1658,14 @@ export default function App() {
       )}
 
       {/* Simulating Mode Hint Banner */}
-      {simRunning && !probeInfo && (
+      {viewMode === 'breadboard' && simRunning && !probeInfo && (
         <div className="pointer-events-none fixed bottom-4 left-4 rounded-lg bg-black/55 px-3 py-1.5 text-xs text-slate-300 backdrop-blur">
           Live simulation · Flip switches, drag potentiometer knobs, or hover any hole to probe. Click <strong className="text-red-300">■ Stop</strong> to edit.
         </div>
       )}
 
-      {/* Bottom Live Logic Probe HUD (Simulating mode only) */}
-      {simRunning && probeInfo && (
+      {/* Bottom Live Logic Probe HUD (Breadboard Simulating mode only) */}
+      {viewMode === 'breadboard' && simRunning && probeInfo && (
         <div className="pointer-events-none fixed bottom-4 left-4 flex items-center gap-2 rounded-lg bg-black/65 px-3 py-1.5 text-xs backdrop-blur">
           <span className={`h-2 w-2 rounded-full ${LEVEL_BADGE[probeInfo.level].dot}`} />
           <span className={`font-mono font-medium ${LEVEL_BADGE[probeInfo.level].text}`}>
@@ -1613,14 +1675,16 @@ export default function App() {
         </div>
       )}
 
-      {/* Bottom-Right Zoom & Fit */}
-      <div className="fixed bottom-4 right-4 flex items-center gap-2 rounded-lg bg-black/40 px-3 py-1.5 text-xs text-slate-300 backdrop-blur">
-        {boards.length > 1 && <span className="text-slate-400">{boards.length} boards ·</span>}
-        <span className="tabular-nums">{Math.round((view.k / fitBase) * 100)}%</span>
-        <button className="rounded px-2 py-0.5 hover:bg-white/10" onPointerDown={(e) => e.stopPropagation()} onClick={() => setView(fit(boards))}>
-          Fit
-        </button>
-      </div>
+      {/* Bottom-Right Zoom & Fit (Breadboard mode only; SchematicView renders its own) */}
+      {viewMode === 'breadboard' && (
+        <div className="fixed bottom-4 right-4 flex items-center gap-2 rounded-lg bg-black/40 px-3 py-1.5 text-xs text-slate-300 backdrop-blur">
+          {boards.length > 1 && <span className="text-slate-400">{boards.length} boards ·</span>}
+          <span className="tabular-nums">{Math.round((view.k / fitBase) * 100)}%</span>
+          <button className="rounded px-2 py-0.5 hover:bg-white/10" onPointerDown={(e) => e.stopPropagation()} onClick={() => setView(fit(boards))}>
+            Fit
+          </button>
+        </div>
+      )}
 
       {/* Toast Notification (Import/Export feedback) */}
       {toast && (
