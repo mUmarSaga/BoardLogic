@@ -37,12 +37,12 @@ import {
   type ResistorItem,
   type SlideSwitchItem,
 } from './parts/BoardComponents'
-import type { StateAT28C16 } from './ics/AT28C16'
 import { extractNetlist, type Netlist } from './engine/NetlistExtractor'
 import { EventSimulator, type SimulatorSnapshot } from './engine/EventSimulator'
 import type { LogicLevel } from './engine/logic'
 import { EepromModal } from './ui/EepromModal'
 import { Sidebar, type PlaceTool } from './ui/Sidebar'
+import { deserializeCircuit, serializeCircuit } from './utils/circuitIO'
 
 // Camera: screen = world * k + (x, y). World units are breadboard pitches (0.1").
 type View = { x: number; y: number; k: number }
@@ -142,6 +142,18 @@ function shiftWiresForBoard(origWires: Wire[], origBoard: Board, dx: number, dy:
   })
 }
 
+type ByteMemoryState = { readonly memory: Uint8Array }
+
+function isMemoryIC(part: DipPart): part is DipIC {
+  if (!(part instanceof DipIC)) return false
+  const st = part.programmedState as Partial<ByteMemoryState> | undefined
+  return st?.memory instanceof Uint8Array
+}
+
+function getMemoryBytes(ic: DipIC): Uint8Array {
+  return (ic.programmedState as ByteMemoryState).memory
+}
+
 const LEVEL_BADGE: Record<LogicLevel, { label: string; dot: string; text: string }> = {
   '1': { label: 'HIGH (1)', dot: 'bg-emerald-400', text: 'text-emerald-300' },
   '0': { label: 'LOW (0)', dot: 'bg-sky-400', text: 'text-sky-300' },
@@ -235,6 +247,13 @@ export default function App() {
   const [showDiags, setShowDiags] = useState(false)
   const [editingEeprom, setEditingEeprom] = useState<DipIC | null>(null)
   const [simData, setSimData] = useState<{ netlist: Netlist; snapshot: SimulatorSnapshot } | null>(null)
+  const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
+
+  const showToast = (text: string, error = false) => {
+    setToast({ text, error })
+    window.setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 3200)
+  }
 
   const pan = useRef<{ x: number; y: number } | null>(null)
   const boardDrag = useRef<BoardDrag | null>(null)
@@ -559,17 +578,78 @@ export default function App() {
     if (selectedBoardId === id) setSelectedBoardId(null)
   }
 
-  const eeproms = useMemo(
-    () => parts.filter((p): p is DipIC => p instanceof DipIC && p.def.id === 'AT28C16'),
-    [parts],
-  )
+  const eeproms = useMemo(() => parts.filter(isMemoryIC), [parts])
 
   const openEepromProgrammer = (ic: DipIC) => {
-    const live = simRef.current.getICState<StateAT28C16>(ic.instanceId)
-    if (live?.memory) {
+    const live = simRef.current.getICState<ByteMemoryState>(ic.instanceId)
+    if (live?.memory instanceof Uint8Array) {
       ic.programmedState = { memory: new Uint8Array(live.memory) }
     }
     setEditingEeprom(ic)
+  }
+
+  const handleExportCircuit = () => {
+    // Capture any live EEPROM/SRAM writes from the simulator before serializing.
+    for (const part of parts) {
+      if (isMemoryIC(part)) {
+        const live = simRef.current.getICState<ByteMemoryState>(part.instanceId)
+        if (live?.memory instanceof Uint8Array) {
+          part.programmedState = { memory: new Uint8Array(live.memory) }
+        }
+      }
+    }
+    const json = serializeCircuit({
+      boards,
+      wires,
+      parts,
+      powerPins,
+      resistors,
+      capacitors,
+      pots,
+      slideSwitches,
+      leds,
+    })
+    const blob = new Blob([json], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `circuit-${new Date().toISOString().slice(0, 10)}.boardlogic.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    showToast(`Exported ${boards.length} board${boards.length === 1 ? '' : 's'}, ${parts.length} parts, ${wires.length} wires`)
+  }
+
+  const handleImportCircuit = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const text = await file.text()
+      const { state, warnings } = deserializeCircuit(text)
+      clearTools()
+      setSimRunning(false)
+      setSelectedBoardId(null)
+      setBoards(state.boards)
+      setWires(state.wires)
+      setParts(state.parts)
+      setPowerPins(state.powerPins)
+      setResistors(state.resistors)
+      setCapacitors(state.capacitors)
+      setPots(state.pots)
+      setSlideSwitches(state.slideSwitches)
+      setLeds(state.leds)
+      // Advance ID counters past any imported IDs to avoid collisions.
+      boardSeq = Math.max(boardSeq, state.boards.length + 10)
+      compSeq = Math.max(
+        compSeq,
+        state.powerPins.length + state.resistors.length + state.capacitors.length + state.pots.length + state.slideSwitches.length + state.leds.length + 10,
+      )
+      setView(fit(state.boards))
+      const suffix = warnings.length ? ` (${warnings.length} warning${warnings.length > 1 ? 's' : ''})` : ''
+      showToast(`Imported ${file.name}: ${state.boards.length} board${state.boards.length === 1 ? '' : 's'}, ${state.parts.length} parts${suffix}`)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to import circuit file.', true)
+    }
   }
 
   const probeInfo = useMemo(() => {
@@ -615,7 +695,7 @@ export default function App() {
 
   const drawPart = (part: DipPart, i: number) => {
     const highlighted = !simRunning && removing && removeHover?.kind === 'part' && removeHover.part === part
-    const isEeprom = part instanceof DipIC && part.def.id === 'AT28C16'
+    const isMem = isMemoryIC(part)
     return (
       <g
         key={i}
@@ -629,7 +709,7 @@ export default function App() {
             : undefined
         }
         onDoubleClick={
-          isEeprom && !removing
+          isMem && !removing
             ? (e) => {
                 e.stopPropagation()
                 openEepromProgrammer(part)
@@ -654,8 +734,8 @@ export default function App() {
         }}
       >
         <g pointerEvents={!simRunning && removing ? 'none' : undefined}>{part.body(refresh)}</g>
-        {isEeprom && !removing && (
-          <title>AT28C16 EEPROM — Double-click to import .bin or edit hex</title>
+        {isMem && !removing && (
+          <title>{part.def.id} ({part.def.name}) — Double-click to import .bin or edit hex</title>
         )}
         {!simRunning && removing && (
           <rect
@@ -1202,11 +1282,37 @@ export default function App() {
         </span>
       </div>
 
-      {/* Top-Right Play / Stop Simulation Bar */}
+      {/* Top-Right Play / Stop Simulation & Share Bar */}
       <div
         className="fixed right-4 top-4 flex items-center gap-2 rounded-xl border border-white/10 bg-[#14171d]/90 p-1.5 text-xs text-slate-200 shadow-lg backdrop-blur"
         onPointerDown={(e) => e.stopPropagation()}
       >
+        <input
+          ref={importInputRef}
+          type="file"
+          accept=".json,.boardlogic.json,application/json"
+          className="hidden"
+          onChange={handleImportCircuit}
+        />
+
+        <button
+          title="Import a shared .boardlogic.json circuit file"
+          className="rounded-lg bg-white/[0.06] px-2.5 py-1.5 font-medium text-slate-300 hover:bg-white/12 hover:text-white"
+          onClick={() => importInputRef.current?.click()}
+        >
+          Import
+        </button>
+
+        <button
+          title="Export circuit (including programmed ROMs) as .boardlogic.json to share"
+          className="rounded-lg bg-white/[0.06] px-2.5 py-1.5 font-medium text-slate-300 hover:bg-white/12 hover:text-white"
+          onClick={handleExportCircuit}
+        >
+          Export
+        </button>
+
+        <div className="h-4 w-px bg-white/10" />
+
         <button
           className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition-colors ${
             simRunning
@@ -1377,15 +1483,29 @@ export default function App() {
         </button>
       </div>
 
-      {/* AT28C16 EEPROM Programmer Modal */}
-      {editingEeprom && (
+      {/* Toast Notification (Import/Export feedback) */}
+      {toast && (
+        <div
+          className={`pointer-events-none fixed left-1/2 top-4 z-50 -translate-x-1/2 rounded-xl border px-3.5 py-2 text-xs font-medium shadow-xl backdrop-blur ${
+            toast.error
+              ? 'border-red-500/40 bg-red-950/90 text-red-200'
+              : 'border-sky-400/30 bg-[#14171d]/95 text-slate-200'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
+
+      {/* Memory (EEPROM / SRAM) Programmer Modal */}
+      {editingEeprom && isMemoryIC(editingEeprom) && (
         <EepromModal
           instanceId={editingEeprom.instanceId}
-          initialMemory={
-            (editingEeprom.programmedState as StateAT28C16 | undefined)?.memory ?? new Uint8Array(2048).fill(0xff)
-          }
+          chipId={editingEeprom.def.id}
+          chipName={editingEeprom.def.name}
+          initialMemory={getMemoryBytes(editingEeprom)}
+          blankByte={editingEeprom.def.id.startsWith('HM') || editingEeprom.def.id.startsWith('CY') ? 0x00 : 0xff}
           onSave={(memory) => {
-            const nextState: StateAT28C16 = { memory: new Uint8Array(memory) }
+            const nextState: ByteMemoryState = { memory: new Uint8Array(memory) }
             editingEeprom.programmedState = nextState
             simRef.current.setICState(editingEeprom.instanceId, nextState)
             setSimRev((r) => r + 1)
