@@ -43,6 +43,7 @@ import type { LogicLevel } from './engine/logic'
 import { EepromModal } from './ui/EepromModal'
 import { Sidebar, type PlaceTool } from './ui/Sidebar'
 import { deserializeCircuit, serializeCircuit } from './utils/circuitIO'
+import { HistoryManager } from './utils/HistoryManager'
 
 // Camera: screen = world * k + (x, y). World units are breadboard pitches (0.1").
 type View = { x: number; y: number; k: number }
@@ -73,6 +74,7 @@ type BoardDrag = {
   origCaps: CapacitorItem[]
   origPots: PotentiometerItem[]
   origSlides: SlideSwitchItem[]
+  beforeSnapshot: string
   valid: boolean
   guides: SnapGuide[]
 }
@@ -216,6 +218,8 @@ function WireView({
 export default function App() {
   const ref = useRef<HTMLDivElement>(null)
   const simRef = useRef<EventSimulator>(new EventSimulator())
+  const historyRef = useRef<HistoryManager>(new HistoryManager(60))
+  const [, setHistoryTick] = useState(0)
 
   const [boards, setBoards] = useState<Board[]>(() => [makeBoard(0, 0, 'b1')])
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null)
@@ -237,7 +241,7 @@ export default function App() {
   const [placeTool, setPlaceTool] = useState<PlaceTool | null>(null)
   const [path, setPath] = useState<Pt[]>([]) // wire being placed: start hole + bends so far
   const [mouse, setMouse] = useState<Pt>({ x: 0, y: 0 }) // cursor in world units
-  const [held, setHeld] = useState<{ part: DipPart; from?: Pt } | null>(null)
+  const [held, setHeld] = useState<{ part: DipPart; from?: Pt; beforeSnapshot?: string } | null>(null)
   const [dragVisual, setDragVisual] = useState<{ boardId: string; valid: boolean; guides: SnapGuide[] } | null>(null)
 
   // Explicit two-mode workflow: Editing (default, sim OFF) vs Simulating (Play pressed)
@@ -253,6 +257,57 @@ export default function App() {
   const showToast = (text: string, error = false) => {
     setToast({ text, error })
     window.setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 3200)
+  }
+
+  const captureSnapshot = () =>
+    serializeCircuit({
+      boards,
+      wires,
+      parts,
+      powerPins,
+      resistors,
+      capacitors,
+      pots,
+      slideSwitches,
+      leds,
+    })
+
+  const recordUndo = (label: string, beforeSnapshot?: string) => {
+    historyRef.current.commit(label, beforeSnapshot ?? captureSnapshot())
+    setHistoryTick((t) => t + 1)
+  }
+
+  const applyCircuitSnapshot = (snapshot: string) => {
+    const { state } = deserializeCircuit(snapshot)
+    clearTools()
+    setSelectedBoardId(null)
+    setBoards(state.boards)
+    setWires(state.wires)
+    setParts(state.parts)
+    setPowerPins(state.powerPins)
+    setResistors(state.resistors)
+    setCapacitors(state.capacitors)
+    setPots(state.pots)
+    setSlideSwitches(state.slideSwitches)
+    setLeds(state.leds)
+  }
+
+  const handleUndo = () => {
+    if (simRunning) return
+    const entry = historyRef.current.undo(captureSnapshot())
+    if (!entry) return
+    applyCircuitSnapshot(entry.snapshot)
+    setHistoryTick((t) => t + 1)
+    showToast(`Undo: ${entry.label}`)
+  }
+
+  const handleRedo = () => {
+    if (simRunning) return
+    const entry = historyRef.current.redo(captureSnapshot())
+    if (!entry) return
+    applyCircuitSnapshot(entry.snapshot)
+    setHistoryTick((t) => t + 1)
+    showToast(`Redo: ${entry.label}`)
   }
 
   const pan = useRef<{ x: number; y: number } | null>(null)
@@ -378,6 +433,17 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (editingEeprom) return
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) handleRedo()
+        else handleUndo()
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault()
+        handleRedo()
+        return
+      }
       if (e.code === 'Space') { spaceDown.current = true; return }
       if (e.key === 'x' || e.key === 'X') {
         if (!simRunning && !boardDrag.current && !held) {
@@ -431,7 +497,7 @@ export default function App() {
       removeEventListener('keydown', onKeyDown)
       removeEventListener('keyup', onKeyUp)
     }
-  }, [path, held, placingBoard, removing, tool, placeTool, editingEeprom, simRunning])
+  }, [path, held, placingBoard, removing, tool, placeTool, editingEeprom, simRunning, boards, wires, parts, powerPins, resistors, capacitors, pots, slideSwitches, leds])
 
   const toWorld = (e: React.PointerEvent): Pt => ({ x: (e.clientX - view.x) / view.k, y: (e.clientY - view.y) / view.k })
   const last = path[path.length - 1]
@@ -468,6 +534,7 @@ export default function App() {
   const removeRail = (boardId: string, side: RailSide) => {
     const target = boards.find((b) => b.id === boardId)
     if (!target) return
+    recordUndo(`Remove ${side} rail`)
     setBoards((bs) =>
       bs.map((b) =>
         b.id === boardId ? { ...b, topRail: side === 'top' ? false : b.topRail, bottomRail: side === 'bottom' ? false : b.bottomRail } : b,
@@ -492,12 +559,14 @@ export default function App() {
       bottomRail: side === 'bottom' ? true : target.bottomRail,
     }
     if (boardsOverlap(nextBoard, boards, boardId)) return
+    recordUndo(`Restore ${side} rail`)
     setBoards((bs) => bs.map((b) => (b.id === boardId ? nextBoard : b)))
   }
 
   const duplicateBoard = (id: string) => {
     const src = boards.find((b) => b.id === id)
     if (!src) return
+    recordUndo('Duplicate board')
     const slot = adjacentSlot(src, boards)
     const dx = slot.x - src.x
     const dy = slot.y - src.y
@@ -566,6 +635,7 @@ export default function App() {
   const deleteBoard = (id: string) => {
     const target = boards.find((b) => b.id === id)
     if (!target) return
+    recordUndo('Delete board')
     setBoards((bs) => bs.filter((b) => b.id !== id))
     setParts((ps) => ps.filter((p) => !onBoard({ x: p.x, y: p.y }, target)))
     setWires((ws) => ws.filter((w) => !onBoard(w.pts[0], target) && !onBoard(w.pts[w.pts.length - 1], target)))
@@ -626,6 +696,7 @@ export default function App() {
     try {
       const text = await file.text()
       const { state, warnings } = deserializeCircuit(text)
+      recordUndo(`Import ${file.name}`)
       clearTools()
       setSimRunning(false)
       setSelectedBoardId(null)
@@ -720,16 +791,19 @@ export default function App() {
           if (simRunning || e.button !== 0 || spaceDown.current) return
           e.stopPropagation()
           if (removing) {
+            recordUndo('Remove part')
             setParts((ps) => ps.filter((q) => q !== part))
             setRemoveHover(null)
             return
           }
+          const beforeSnapshot = captureSnapshot()
           setParts((ps) => ps.filter((q) => q !== part))
-          setHeld({ part, from: { x: part.x, y: part.y } })
+          setHeld({ part, from: { x: part.x, y: part.y }, beforeSnapshot })
         }}
         onContextMenu={(e) => {
           if (simRunning) return
           e.preventDefault()
+          recordUndo('Remove part')
           setParts((ps) => ps.filter((q) => q !== part))
         }}
       >
@@ -756,6 +830,7 @@ export default function App() {
 
   const finish = (end: Pt) => {
     if (!tool || !path.length || same(path[0], end) || !free(end)) return
+    recordUndo('Add wire')
     setWires((ws) => [...ws, { pts: [...path, end], color: tool }])
     setPath([])
   }
@@ -794,6 +869,7 @@ export default function App() {
         }
         if (placingBoard && placedSnap) {
           if (placedValid) {
+            recordUndo('Add board')
             const added = makeBoard(placedSnap.pos.x, placedSnap.pos.y)
             setBoards((bs) => [...bs, added])
             setSelectedBoardId(added.id)
@@ -802,7 +878,17 @@ export default function App() {
           return
         }
         if (held) {
-          if (fits(held.part)) { setParts((ps) => [...ps, held.part]); setHeld(null) }
+          if (fits(held.part)) {
+            if (held.beforeSnapshot) {
+              if (!held.from || held.part.x !== held.from.x || held.part.y !== held.from.y) {
+                recordUndo('Move part', held.beforeSnapshot)
+              }
+            } else {
+              recordUndo(held.part instanceof DipIC ? `Place ${held.part.def.id}` : 'Place part')
+            }
+            setParts((ps) => [...ps, held.part])
+            setHeld(null)
+          }
           return
         }
 
@@ -813,6 +899,7 @@ export default function App() {
           const h = holeAt(p, boards)
           if (placeTool.kind === 'pot') {
             if (h && potFits(h)) {
+              recordUndo('Add potentiometer')
               setPots((ps) => [...ps, { id: nextCompId('pot'), pos: { x: h.x, y: h.y }, maxOhms: placeTool.maxOhms, wiper: 0.5 }])
             } else {
               pan.current = { x: e.clientX, y: e.clientY }
@@ -821,6 +908,7 @@ export default function App() {
           }
           if (placeTool.kind === 'slide') {
             if (h && potFits(h)) {
+              recordUndo('Add SPDT switch')
               setSlideSwitches((ss) => [...ss, { id: nextCompId('sw'), pos: { x: h.x, y: h.y }, side: 'left' }])
             } else {
               pan.current = { x: e.clientX, y: e.clientY }
@@ -832,11 +920,13 @@ export default function App() {
             return
           }
           if (placeTool.kind === 'power') {
+            recordUndo(placeTool.level === '1' ? 'Add +5V pin' : 'Add GND pin')
             setPowerPins((ps) => [...ps, { id: nextCompId('pwr'), pos: { x: h.x, y: h.y }, level: placeTool.level }])
           } else if (placeTool.kind === 'resistor') {
             if (!placeTool.start) {
               setPlaceTool({ ...placeTool, start: { x: h.x, y: h.y } })
             } else if (!same(placeTool.start, h)) {
+              recordUndo('Add resistor')
               setResistors((rs) => [...rs, { id: nextCompId('r'), a: placeTool.start!, b: { x: h.x, y: h.y }, ohms: placeTool.ohms }])
               setPlaceTool({ ...placeTool, start: undefined })
             }
@@ -844,6 +934,7 @@ export default function App() {
             if (!placeTool.start) {
               setPlaceTool({ ...placeTool, start: { x: h.x, y: h.y } })
             } else if (!same(placeTool.start, h)) {
+              recordUndo('Add LED')
               setLeds((ls) => [...ls, { id: nextCompId('led'), anode: placeTool.start!, cathode: { x: h.x, y: h.y }, color: placeTool.color }])
               setPlaceTool({ ...placeTool, start: undefined })
             }
@@ -851,6 +942,7 @@ export default function App() {
             if (!placeTool.start) {
               setPlaceTool({ ...placeTool, start: { x: h.x, y: h.y } })
             } else if (!same(placeTool.start, h)) {
+              recordUndo('Add capacitor')
               setCapacitors((cs) => [...cs, { id: nextCompId('cap'), a: placeTool.start!, b: { x: h.x, y: h.y }, value: placeTool.value }])
               setPlaceTool({ ...placeTool, start: undefined })
             }
@@ -864,6 +956,7 @@ export default function App() {
             const q = orth(last, p)
             if (!same(q, last)) setPath([...path, q])
             else if (path.length > 1 && same(holeAt(last, boards) ?? p, last) && free(last)) {
+              recordUndo('Add wire')
               setWires((ws) => [...ws, { pts: path, color: tool }])
               setPath([])
             }
@@ -891,6 +984,7 @@ export default function App() {
             origCaps: capacitors,
             origPots: pots,
             origSlides: slideSwitches,
+            beforeSnapshot: captureSnapshot(),
             valid: true,
             guides: [],
           }
@@ -980,12 +1074,26 @@ export default function App() {
         pan.current = null
         const drag = boardDrag.current
         if (drag) {
-          if (drag.dragging && !drag.valid) restoreBoardDrag(drag)
+          if (drag.dragging && !drag.valid) {
+            restoreBoardDrag(drag)
+          } else if (drag.dragging) {
+            const cur = boards.find((b) => b.id === drag.boardId)
+            if (cur && (cur.x !== drag.origBoard.x || cur.y !== drag.origBoard.y)) {
+              recordUndo('Move board', drag.beforeSnapshot)
+            }
+          }
           boardDrag.current = null
           setDragVisual(null)
           return
         }
-        if (held?.from && fits(held.part)) { setParts((ps) => [...ps, held.part]); setHeld(null); return }
+        if (held?.from && fits(held.part)) {
+          if (held.beforeSnapshot && (held.part.x !== held.from.x || held.part.y !== held.from.y)) {
+            recordUndo('Move part', held.beforeSnapshot)
+          }
+          setParts((ps) => [...ps, held.part])
+          setHeld(null)
+          return
+        }
         const h = holeAt(toWorld(e), boards)
         if (h && path.length === 1 && !same(h, path[0])) finish(h)
       }}
@@ -1105,6 +1213,7 @@ export default function App() {
                 simRunning
                   ? undefined
                   : () => {
+                      recordUndo('Remove wire')
                       setWires((ws) => ws.filter((_, j) => j !== i))
                       setRemoveHover(null)
                     }
@@ -1124,7 +1233,7 @@ export default function App() {
               onDelete={
                 simRunning
                   ? undefined
-                  : () => { setResistors((rs) => rs.filter((x) => x.id !== r.id)); setRemoveHover(null) }
+                  : () => { recordUndo('Remove resistor'); setResistors((rs) => rs.filter((x) => x.id !== r.id)); setRemoveHover(null) }
               }
             />
           ))}
@@ -1141,7 +1250,7 @@ export default function App() {
               onDelete={
                 simRunning
                   ? undefined
-                  : () => { setCapacitors((cs) => cs.filter((x) => x.id !== c.id)); setRemoveHover(null) }
+                  : () => { recordUndo('Remove capacitor'); setCapacitors((cs) => cs.filter((x) => x.id !== c.id)); setRemoveHover(null) }
               }
             />
           ))}
@@ -1158,7 +1267,7 @@ export default function App() {
               onDelete={
                 simRunning
                   ? undefined
-                  : () => { setPots((ps) => ps.filter((x) => x.id !== pot.id)); setRemoveHover(null) }
+                  : () => { recordUndo('Remove potentiometer'); setPots((ps) => ps.filter((x) => x.id !== pot.id)); setRemoveHover(null) }
               }
               onChangeWiper={(wiper) =>
                 setPots((ps) => ps.map((x) => (x.id === pot.id ? { ...x, wiper } : x)))
@@ -1178,7 +1287,7 @@ export default function App() {
               onDelete={
                 simRunning
                   ? undefined
-                  : () => { setSlideSwitches((ss) => ss.filter((x) => x.id !== sw.id)); setRemoveHover(null) }
+                  : () => { recordUndo('Remove SPDT switch'); setSlideSwitches((ss) => ss.filter((x) => x.id !== sw.id)); setRemoveHover(null) }
               }
               onToggle={() =>
                 setSlideSwitches((ss) => ss.map((x) => (x.id === sw.id ? { ...x, side: x.side === 'left' ? 'right' : 'left' } : x)))
@@ -1203,7 +1312,7 @@ export default function App() {
                 onDelete={
                   simRunning
                     ? undefined
-                    : () => { setLeds((ls) => ls.filter((x) => x.id !== l.id)); setRemoveHover(null) }
+                    : () => { recordUndo('Remove LED'); setLeds((ls) => ls.filter((x) => x.id !== l.id)); setRemoveHover(null) }
                 }
               />
             )
@@ -1221,7 +1330,7 @@ export default function App() {
               onDelete={
                 simRunning
                   ? undefined
-                  : () => { setPowerPins((ps) => ps.filter((x) => x.id !== pp.id)); setRemoveHover(null) }
+                  : () => { recordUndo('Remove power pin'); setPowerPins((ps) => ps.filter((x) => x.id !== pp.id)); setRemoveHover(null) }
               }
             />
           ))}
@@ -1294,6 +1403,36 @@ export default function App() {
           className="hidden"
           onChange={handleImportCircuit}
         />
+
+        {!simRunning && (
+          <>
+            <button
+              disabled={!historyRef.current.canUndo}
+              title={
+                historyRef.current.nextUndoLabel
+                  ? `Undo: ${historyRef.current.nextUndoLabel} (⌘Z / Ctrl+Z)`
+                  : 'Undo (⌘Z / Ctrl+Z)'
+              }
+              className="rounded-lg bg-white/[0.06] px-2 py-1.5 font-medium text-slate-300 hover:bg-white/12 hover:text-white disabled:opacity-30"
+              onClick={handleUndo}
+            >
+              ↶
+            </button>
+            <button
+              disabled={!historyRef.current.canRedo}
+              title={
+                historyRef.current.nextRedoLabel
+                  ? `Redo: ${historyRef.current.nextRedoLabel} (⌘⇧Z / Ctrl+Y)`
+                  : 'Redo (⌘⇧Z / Ctrl+Y)'
+              }
+              className="rounded-lg bg-white/[0.06] px-2 py-1.5 font-medium text-slate-300 hover:bg-white/12 hover:text-white disabled:opacity-30"
+              onClick={handleRedo}
+            >
+              ↷
+            </button>
+            <div className="h-4 w-px bg-white/10" />
+          </>
+        )}
 
         <button
           title="Import a shared .boardlogic.json circuit file"
@@ -1505,6 +1644,7 @@ export default function App() {
           initialMemory={getMemoryBytes(editingEeprom)}
           blankByte={editingEeprom.def.id.startsWith('HM') || editingEeprom.def.id.startsWith('CY') ? 0x00 : 0xff}
           onSave={(memory) => {
+            recordUndo(`Program ${editingEeprom.def.id}`)
             const nextState: ByteMemoryState = { memory: new Uint8Array(memory) }
             editingEeprom.programmedState = nextState
             simRef.current.setICState(editingEeprom.instanceId, nextState)
