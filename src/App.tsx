@@ -44,8 +44,11 @@ import { EepromModal } from './ui/EepromModal'
 import { Sidebar, type PlaceTool } from './ui/Sidebar'
 import { SchematicView } from './ui/SchematicView'
 import { WaveformPanel, type WaveformChannel } from './ui/WaveformPanel'
+import { BooleanModal } from './ui/BooleanModal'
+import { DsaInspectorModal } from './ui/DsaInspectorModal'
 import { buildSchematicLayout } from './engine/SchematicLayout'
 import { deserializeCircuit, serializeCircuit } from './utils/circuitIO'
+import { CIRCUIT_PRESETS } from './utils/presets'
 import { HistoryManager } from './utils/HistoryManager'
 import { CircularBuffer } from './dsa/CircularBuffer'
 
@@ -229,6 +232,9 @@ export default function App() {
   const [, setHistoryTick] = useState(0)
   const [waveTick, setWaveTick] = useState(0)
   const [showWaveforms, setShowWaveforms] = useState(false)
+  const [showBoolean, setShowBoolean] = useState(false)
+  const [showDsaInspector, setShowDsaInspector] = useState(false)
+  const [showPresets, setShowPresets] = useState(false)
 
   const [boards, setBoards] = useState<Board[]>(() => [makeBoard(0, 0, 'b1')])
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null)
@@ -718,10 +724,13 @@ export default function App() {
     }))
   }, [waveTick])
 
-  const schematic = useMemo(() => {
-    if (viewMode !== 'schematic') return null
+  const analysisBundle = useMemo(() => {
+    if (viewMode !== 'schematic' && !showDsaInspector) return null
     if (simData) {
-      return buildSchematicLayout(simData.netlist, simData.snapshot.netStates)
+      return {
+        netlist: simData.netlist,
+        schematic: buildSchematicLayout(simData.netlist, simData.snapshot.netStates),
+      }
     }
     const potResistors = pots.flatMap((pot) => {
       const [a, w, b] = potPins(pot.pos)
@@ -745,8 +754,34 @@ export default function App() {
       leds,
       capacitors,
     })
-    return buildSchematicLayout(nl)
-  }, [viewMode, simData, boards, wires, parts, powerPins, resistors, pots, slideSwitches, leds, capacitors])
+    return { netlist: nl, schematic: buildSchematicLayout(nl) }
+  }, [viewMode, showDsaInspector, simData, boards, wires, parts, powerPins, resistors, pots, slideSwitches, leds, capacitors])
+
+  const schematic = analysisBundle?.schematic ?? null
+
+  const handleLoadPreset = (presetId: string) => {
+    const preset = CIRCUIT_PRESETS.find((p) => p.id === presetId)
+    if (!preset) return
+    recordUndo(`Load preset: ${preset.name}`)
+    const state = preset.build()
+    clearTools()
+    setSimRunning(false)
+    setShowPresets(false)
+    setSelectedBoardId(null)
+    setBoards(state.boards)
+    setWires(state.wires)
+    setParts(state.parts)
+    setPowerPins(state.powerPins)
+    setResistors(state.resistors)
+    setCapacitors(state.capacitors)
+    setPots(state.pots)
+    setSlideSwitches(state.slideSwitches)
+    setLeds(state.leds)
+    boardSeq = Math.max(boardSeq, state.boards.length + 10)
+    compSeq = Math.max(compSeq, 40)
+    setView(fit(state.boards))
+    showToast(`Loaded "${preset.name}" — press ▶ Simulate to run`)
+  }
 
   const openEepromProgrammer = (ic: DipIC) => {
     const live = simRef.current.getICState<ByteMemoryState>(ic.instanceId)
@@ -1560,6 +1595,40 @@ export default function App() {
           </>
         )}
 
+        <div className="relative">
+          <button
+            title="Load a ready-to-run demo circuit preset"
+            className={`rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
+              showPresets
+                ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/50'
+                : 'bg-white/[0.06] text-slate-300 hover:bg-white/12 hover:text-white'
+            }`}
+            onClick={() => setShowPresets((v) => !v)}
+          >
+            Presets ▾
+          </button>
+          {showPresets && (
+            <div
+              data-ui-scroll
+              className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-white/10 bg-[#14171d]/95 p-1.5 shadow-2xl backdrop-blur"
+            >
+              <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                1-Click Demo Circuits
+              </div>
+              {CIRCUIT_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  className="flex w-full flex-col rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-white/10"
+                  onClick={() => handleLoadPreset(preset.id)}
+                >
+                  <span className="text-xs font-medium text-white">{preset.name}</span>
+                  <span className="mt-0.5 text-[10px] leading-snug text-slate-400">{preset.description}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         <button
           title="Import a shared .boardlogic.json circuit file"
           className="rounded-lg bg-white/[0.06] px-2.5 py-1.5 font-medium text-slate-300 hover:bg-white/12 hover:text-white"
@@ -1607,6 +1676,30 @@ export default function App() {
           onClick={() => setShowWaveforms((v) => !v)}
         >
           Waveforms
+        </button>
+
+        <button
+          title="Boolean Expression Parser (Shunting-Yard Stack + Binary AST & Truth Table)"
+          className={`rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
+            showBoolean
+              ? 'bg-violet-500/25 text-violet-200 ring-1 ring-violet-400/50'
+              : 'bg-white/[0.06] text-slate-300 hover:bg-white/12 hover:text-white'
+          }`}
+          onClick={() => setShowBoolean(true)}
+        >
+          Boolean
+        </button>
+
+        <button
+          title="Live DSA Runtime Inspector (Union-Find, MinHeap, Graph, Stack, CircularBuffer, AST)"
+          className={`rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
+            showDsaInspector
+              ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/50'
+              : 'bg-white/[0.06] text-slate-300 hover:bg-white/12 hover:text-white'
+          }`}
+          onClick={() => setShowDsaInspector(true)}
+        >
+          DSA
         </button>
 
         {eeproms.length > 0 && (
@@ -1786,6 +1879,25 @@ export default function App() {
             setWaveTick((t) => t + 1)
           }}
           onClose={() => setShowWaveforms(false)}
+        />
+      )}
+
+      {/* Boolean Expression Parser & Truth Table Modal (Shunting-Yard + Binary AST) */}
+      {showBoolean && <BooleanModal onClose={() => setShowBoolean(false)} />}
+
+      {/* Live DSA Runtime Inspector Modal */}
+      {showDsaInspector && analysisBundle && (
+        <DsaInspectorModal
+          netlist={analysisBundle.netlist}
+          snapshot={simData?.snapshot ?? null}
+          schematic={analysisBundle.schematic}
+          simRunning={simRunning}
+          undoEntries={historyRef.current.undoStack.toArray()}
+          redoEntries={historyRef.current.redoStack.toArray()}
+          waveformChannels={waveformChannels}
+          waveformCapacity={WAVEFORM_CAPACITY}
+          onOpenBooleanModal={() => setShowBoolean(true)}
+          onClose={() => setShowDsaInspector(false)}
         />
       )}
 

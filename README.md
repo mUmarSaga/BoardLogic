@@ -263,8 +263,6 @@ BoardLogic/
 
 ## 🚀 Getting Started
 
-> *Project scaffolding is actively under development.* Once initialized:
-
 ```bash
 # Clone the repository
 git clone https://github.com/mUmarSaga/BoardLogic.git
@@ -272,6 +270,9 @@ cd BoardLogic
 
 # Install dependencies
 npm install
+
+# Run unit tests (94 suites / 395 tests)
+npm test
 
 # Start the development server
 npm run dev
