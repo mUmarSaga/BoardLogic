@@ -62,8 +62,8 @@ export const IC_74LS245: ICDef = {
 
     if (oeBar === null || dir === null) {
       for (const [aPin, bPin] of PAIRS) {
-        outputs[aPin] = 'X'
-        outputs[bPin] = 'X'
+        outputs[aPin] = dir === true ? 'Z' : 'X'
+        outputs[bPin] = dir === false ? 'Z' : 'X'
       }
       return { outputs }
     }

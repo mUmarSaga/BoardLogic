@@ -3,6 +3,7 @@ import type { CircuitState, WireData } from './circuitIO'
 import { DipIC } from '../parts/DipIC'
 import { DipSwitch } from '../parts/DipSwitch'
 import { getICDef } from '../ics'
+import { buildSap1Preset } from './sap1Preset'
 import type {
   CapacitorItem,
   LedItem,
@@ -240,5 +241,11 @@ export const CIRCUIT_PRESETS: readonly CircuitPreset[] = [
     name: '4-Bit Binary Counter (555 + 74LS161)',
     description: 'NE555 clock driving a 74LS161 4-bit counter with 4 output LEDs & live waveforms',
     build: build4BitCounterPreset,
+  },
+  {
+    id: 'ben-eater-sap1',
+    name: 'Ben Eater SAP-1 (Full 8-Bit CPU)',
+    description: '10-board 35-IC 8-bit breadboard computer with W-Bus, Flags (CF/ZF), & 2x AT28C16 microcode running 14 + 28 = 42',
+    build: () => buildSap1Preset(),
   },
 ]

@@ -71,9 +71,10 @@ describe('74LS245 Octal Bus Transceiver', () => {
       expect(resDir.outputs[bPin]).toBe('X')
     }
 
+    // When DIR=HIGH (A->B) and OE̅ is floating, A stays high-Z (input) while B is unknown ('X')
     const resOe = IC_74LS245.evaluate({ ...inputs, 1: '1', 19: 'Z' }, undefined, { timeNs: 0 })
     for (const [aPin, bPin] of PAIRS) {
-      expect(resOe.outputs[aPin]).toBe('X')
+      expect(resOe.outputs[aPin]).toBe('Z')
       expect(resOe.outputs[bPin]).toBe('X')
     }
   })
