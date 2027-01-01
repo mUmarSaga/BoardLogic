@@ -17,6 +17,10 @@ const LED_MAX_SAFE_MA = 35 // Above 35mA burns out a standard 5mm LED
 const LED_MIN_VISIBLE_MA = 0.05
 
 const LN2 = Math.LN2 // 0.6931471805599453 — exact NE555 astable timing constant
+/** 74LS (bipolar TTL) inputs float HIGH when nothing drives them; CMOS parts (EEPROM/SRAM/555) stay unknown. */
+const isTTL = (ic: ExtractedIC) => ic.def.id.startsWith('74')
+
+const IC_OUTPUT_OHMS = 150 // effective output resistance of a 74LS output (short-circuit current ~20mA)
 const LOOP_EVENTS = 10_000 // pin changes without the circuit ever settling before it counts as a feedback loop
 const MIN_RC_NS = 1_000 // 1µs floor (≤ 500 kHz); if the browser can't keep up the sim runs in slow motion instead
 
@@ -609,6 +613,19 @@ export class EventSimulator {
       }
     }
 
+    // Floating TTL inputs read HIGH (see isTTL) — still worth flagging, it's usually a forgotten wire.
+    for (const ic of this.icMap.values()) {
+      if (!isTTL(ic) || this.unpoweredICs.has(ic.instanceId)) continue
+      const floating = ic.def.pins.filter((p) => p.role === 'INPUT' && this.getNetState(ic.pinToNet[p.pin] ?? '') === 'Z')
+      if (floating.length === 0) continue
+      list.push({
+        code: 'FLOATING_INPUT',
+        severity: 'warning',
+        message: `${ic.instanceId}: unconnected input${floating.length > 1 ? 's' : ''} ${floating.map((p) => `pin ${p.pin} (${p.label})`).join(', ')} read${floating.length > 1 ? '' : 's'} HIGH, like a real 74LS chip. Tie ${floating.length > 1 ? 'them' : 'it'} to +5V or GND.`,
+        icIds: [ic.instanceId],
+      })
+    }
+
     // A 555 wired as a timer (pin 6 tied to pin 2 or pin 7) but with no R/C path can never time out.
     for (const ic of this.icMap.values()) {
       if (ic.def.id !== 'NE555' || this.icRCTiming.has(ic.instanceId)) continue
@@ -820,23 +837,33 @@ export class EventSimulator {
 
   /** Minimum series resistance (Ω) from `startNet` to any strongly driven `targetLevel` ('1' or '0') net. */
   private minResistanceToStrong(startNet: NetId, targetLevel: '0' | '1'): number | null {
-    if (this.directNetState.get(startNet) === targetLevel) return 0
+    if (this.directNetState.get(startNet) === targetLevel) return this.sourceOhms(startNet)
 
     // Check 1-hop and 2-hop resistor paths (covers single resistor, series resistors, and potentiometers).
     let best: number | null = null
     for (const e1 of this.resistorAdj.get(startNet) ?? []) {
       if (this.directNetState.get(e1.net) === targetLevel) {
-        best = best === null ? e1.ohms : Math.min(best, e1.ohms)
+        const r = e1.ohms + this.sourceOhms(e1.net)
+        best = best === null ? r : Math.min(best, r)
         continue
       }
       for (const e2 of this.resistorAdj.get(e1.net) ?? []) {
         if (e2.net !== startNet && this.directNetState.get(e2.net) === targetLevel) {
-          const sum = e1.ohms + e2.ohms
+          const sum = e1.ohms + e2.ohms + this.sourceOhms(e2.net)
           best = best === null ? sum : Math.min(best, sum)
         }
       }
     }
     return best
+  }
+
+  /**
+   * Internal resistance of whatever drives a net: 0 for a supply rail, ~150Ω for a 74LS/IC output, which can only
+   * source/sink ~20mA. That's why Ben Eater can hang LEDs straight off 74LS outputs without burning them.
+   */
+  private sourceOhms(netId: NetId): number {
+    for (const key of this.netDrivers.get(netId)?.keys() ?? []) if (key.startsWith('pwr:')) return 0
+    return IC_OUTPUT_OHMS
   }
 
   /**
@@ -928,7 +955,8 @@ export class EventSimulator {
     for (const pinDef of ic.def.pins) {
       if (pinDef.role === 'INPUT') {
         const netId = ic.pinToNet[pinDef.pin]
-        inputs[pinDef.pin] = netId ? this.getNetState(netId) : 'Z'
+        const level = netId ? this.getNetState(netId) : 'Z'
+        inputs[pinDef.pin] = level === 'Z' && isTTL(ic) ? 'W1' : level
       } else if (pinDef.role === 'BIDIRECTIONAL') {
         inputs[pinDef.pin] = this.readNetExcludingDriver(
           ic.pinToNet[pinDef.pin],

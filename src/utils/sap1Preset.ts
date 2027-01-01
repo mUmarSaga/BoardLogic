@@ -450,6 +450,8 @@ export function buildSap1Preset(program: readonly number[] = DEFAULT_SAP1_PROGRA
   // WE̅ = !(RI & CLK) from ramWeGate gate 1 (pin 3)
   b.wirePins(ramWeGate, 3, ramHi, 3, '#a855f7')
   b.wirePins(ramWeGate, 3, ramLo, 3, '#a855f7')
+  // 10k pull-down on RI (gate 1A) so the RAM isn't written at power-on, before the microcode EEPROM drives RI
+  b.addResistor(b.pinTap(ramWeGate, 1), b.railTap(L2, 'bottom', 'gnd', ramWeGate.pinHole(1).x), 10_000, 'r-ram-ri-pd')
 
   // MAR 1Q..4Q -> RAM A0..A3 (pins 1, 15, 14, 13)
   const ramAddrPins = [1, 15, 14, 13] as const

@@ -477,4 +477,28 @@ describe('EventSimulator', () => {
     expect(short?.icIds).toEqual(['inv'])
     expect(short?.message).toContain('inv pin 2')
   })
+
+  it('reads floating 74LS inputs as HIGH (with a warning) and lets a 74LS output drive an LED directly', () => {
+    const b = board()
+    const inv = new DipIC(IC_74LS04, 'inv') // 1A pin 1 floating; 2A pin 3 tied LOW -> 2Y pin 4 HIGH
+    inv.x = 10
+    inv.y = 12
+    const nl = extractNetlist({
+      boards: [b],
+      wires: [...powerWiresFor(inv), { pts: [{ x: inv.pinHole(3).x, y: 14 }, { x: RAIL_X[9], y: 2.5 }] }],
+      parts: [inv],
+      powerSources: [
+        { id: 'vcc', pos: VCC_HOLE, level: '1' },
+        { id: 'gnd', pos: GND_HOLE, level: '0' },
+      ],
+      leds: [{ id: 'led', anode: { x: inv.pinHole(4).x, y: 14 }, cathode: { x: RAIL_X[12], y: 2.5 } }],
+    })
+    const sim = new EventSimulator()
+    sim.loadNetlist(nl)
+    sim.advanceTo(1_000)
+
+    expect(sim.getHoleState(holeKey('b1', inv.pinHole(2).x, inv.pinHole(2).y))).toBe('0') // NOT(floating HIGH)
+    expect(sim.getDiagnostics().find((d) => d.code === 'FLOATING_INPUT')?.message).toContain('pin 1 (1A)')
+    expect(sim.getLedState('led').status).toBe('lit') // ~20mA from the 74LS output, not burned
+  })
 })

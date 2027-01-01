@@ -111,6 +111,7 @@ export type DiagnosticCode =
   | 'LED_OVERCURRENT'
   | 'COMBINATIONAL_LOOP'
   | 'TIMER_NO_RC'
+  | 'FLOATING_INPUT'
 
 export interface Diagnostic {
   readonly code: DiagnosticCode
