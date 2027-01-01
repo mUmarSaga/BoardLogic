@@ -18,7 +18,7 @@ astable.y = 12
 const mono = new DipIC(IC_NE555, 'mono') // cols 30..33
 mono.x = 30
 mono.y = 12
-const button = new PushButton() // pins 1,2 = cols 40,41 bottom; pins 3,4 = cols 41,40 top
+const button = new PushButton() // left column 40 (pins 1,4), right column 41 (pins 2,3); press joins them
 button.x = 40
 button.y = 12
 
@@ -43,7 +43,7 @@ function netlist() {
       { pts: [at(33, 15), VCC(21)] },
       { pts: [at(31, 6), at(32, 6)] },
       { pts: [at(40, 14), at(31, 15)] },
-      { pts: [at(40, 6), GND(30)] },
+      { pts: [at(41, 6), GND(30)] },
     ],
     resistors: [
       { id: 'r1', a: VCC(3), b: at(6, 6), ohms: 1000 },

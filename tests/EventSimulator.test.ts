@@ -441,4 +441,40 @@ describe('EventSimulator', () => {
     }
     expect(edges).toBeGreaterThan(20)
   })
+
+  it('keeps the +5V rail valid when a chip output is wired straight to it, and names the shorted pin', () => {
+    const b = board()
+    const inv = new DipIC(IC_74LS04, 'inv') // pin 1 = 1A, pin 2 = 1Y
+    inv.x = 10
+    inv.y = 12
+    const and = new DipIC(IC_74LS08, 'and')
+    and.x = 30
+    and.y = 12
+    const nl = extractNetlist({
+      boards: [b],
+      wires: [
+        ...powerWiresFor(inv),
+        { pts: [and.pinHole(14), { x: RAIL_X[20], y: 1.5 }] },
+        { pts: [and.pinHole(7), { x: RAIL_X[20], y: 2.5 }] },
+        { pts: [{ x: inv.pinHole(1).x, y: 14 }, { x: RAIL_X[8], y: 1.5 }] }, // 1A = HIGH -> 1Y drives LOW
+        { pts: [{ x: inv.pinHole(2).x, y: 14 }, { x: RAIL_X[9], y: 1.5 }] }, // 1Y wired to +5V: shorted output
+      ],
+      parts: [inv, and],
+      powerSources: [
+        { id: 'vcc', pos: VCC_HOLE, level: '1' },
+        { id: 'gnd', pos: GND_HOLE, level: '0' },
+      ],
+    })
+    const sim = new EventSimulator()
+    sim.loadNetlist(nl)
+    sim.advanceTo(1_000_000)
+
+    expect(sim.getHoleState(holeKey('b1', RAIL_X[9], 1.5))).toBe('1')
+    const diags = sim.getDiagnostics()
+    expect(diags.some((d) => d.code === 'UNPOWERED_IC')).toBe(false)
+    expect(diags.some((d) => d.code === 'COMBINATIONAL_LOOP')).toBe(false)
+    const short = diags.find((d) => d.code === 'BUS_CONTENTION')
+    expect(short?.icIds).toEqual(['inv'])
+    expect(short?.message).toContain('inv pin 2')
+  })
 })

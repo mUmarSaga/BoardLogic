@@ -2,10 +2,10 @@ import { DipPart } from './DipPart'
 
 /**
  * 6mm 4-pin Momentary Tactile Push Button straddling the center ravine.
- * Physical internal wiring:
- * - Bottom pair (pins 1 & 2) are permanently shorted.
- * - Top pair (pins 3 & 4) are permanently shorted.
- * - Pressing the plunger shorts top to bottom (connecting all 4 pins) while held.
+ * Physical internal wiring (same as a real tact switch placed across the ravine):
+ * - The legs facing each other across the ravine are permanently joined: pin 1 <-> pin 4 (left column),
+ *   pin 2 <-> pin 3 (right column).
+ * - Pressing joins the left column to the right column while held.
  */
 export class PushButton extends DipPart {
   pressed = false
@@ -17,13 +17,13 @@ export class PushButton extends DipPart {
   shorts(): [number, number][] {
     return this.pressed
       ? [
-          [1, 2],
-          [3, 4],
           [1, 4],
+          [2, 3],
+          [1, 2],
         ]
       : [
-          [1, 2],
-          [3, 4],
+          [1, 4],
+          [2, 3],
         ]
   }
 

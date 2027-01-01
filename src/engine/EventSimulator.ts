@@ -17,6 +17,7 @@ const LED_MAX_SAFE_MA = 35 // Above 35mA burns out a standard 5mm LED
 const LED_MIN_VISIBLE_MA = 0.05
 
 const LN2 = Math.LN2 // 0.6931471805599453 — exact NE555 astable timing constant
+const LOOP_EVENTS = 10_000 // pin changes without the circuit ever settling before it counts as a feedback loop
 const MIN_RC_NS = 1_000 // 1µs floor (≤ 500 kHz); if the browser can't keep up the sim runs in slow motion instead
 
 /** Parse a capacitor value string like '10pF', '1nF', '0.1uF', '10µF', '1000uF' into Farads. */
@@ -153,8 +154,12 @@ export class EventSimulator {
   private readonly resistorAdj = new Map<NetId, { net: NetId; ohms: number }[]>()
   /** netId -> LEDs whose current path (within 2 resistor hops) touches that net. */
   private readonly netToLeds = new Map<NetId, Set<ExtractedLed>>()
-  /** Events processed since the last timer wakeup; a circuit that never settles between wakeups is a loop. */
-  private eventsSinceWake = 0
+  /** Queued DRIVE_PIN events; 0 means the circuit has settled. */
+  private pendingDrives = 0
+  /** Events processed since the circuit last settled; a circuit that never settles is a loop. */
+  private eventsSinceSettle = 0
+  /** Power-rail nets that an IC output is fighting: netId -> offending driver keys (`ic:<id>:<pin>`). */
+  private readonly powerFights = new Map<NetId, string[]>()
   /** Inverted index: netId -> IC instanceIds whose inputs/power/bidirectional pins touch it. */
   private readonly netToDependentICs = new Map<NetId, Set<string>>()
 
@@ -191,7 +196,9 @@ export class EventSimulator {
     this.netState.clear()
     this.resistorAdj.clear()
     this.netToLeds.clear()
-    this.eventsSinceWake = 0
+    this.pendingDrives = 0
+    this.eventsSinceSettle = 0
+    this.powerFights.clear()
     this.netToDependentICs.clear()
     this.unpoweredICs.clear()
     this.contendedNets.clear()
@@ -481,20 +488,17 @@ export class EventSimulator {
       const batch = this.popBatchAt(nextTime)
       processed += batch.length
 
-      // A correct circuit settles between timer wakeups; one that keeps switching on its own is a loop.
-      if (batch.some((ev) => ev.kind === 'WAKE_IC')) {
-        this.eventsSinceWake = 0
-        recentICs.clear()
-        recentNets.clear()
-      } else if ((this.eventsSinceWake += batch.length) > this.maxEventsPerStabilize) {
+      // A correct circuit settles (no pin changes queued) after every input change or timer tick.
+      // One that keeps switching on its own never does: flag it, but keep simulating (the frame budget caps the cost).
+      this.eventsSinceSettle += batch.length
+      if (this.eventsSinceSettle > LOOP_EVENTS && !this.loopDiagnostic) {
         this.loopDiagnostic = {
           code: 'COMBINATIONAL_LOOP',
           severity: 'error',
-          message: `Combinational feedback loop: ${this.eventsSinceWake} events at t=${this.timeNs}ns without settling.`,
+          message: `Combinational feedback loop: ${this.eventsSinceSettle} events at t=${this.timeNs}ns without settling.`,
           icIds: [...recentICs],
           netIds: [...recentNets],
         }
-        return false
       }
 
       const dirtyNets = this.applyEventBatch(batch)
@@ -524,6 +528,12 @@ export class EventSimulator {
       for (const icId of icsToEval) {
         recentICs.add(icId)
         this.evaluateIC(icId)
+      }
+      if (this.pendingDrives === 0) {
+        this.eventsSinceSettle = 0
+        this.loopDiagnostic = null
+        recentICs.clear()
+        recentNets.clear()
       }
     }
 
@@ -565,7 +575,6 @@ export class EventSimulator {
     if (targetTimeNs > this.timeNs) {
       this.timeNs = targetTimeNs
     }
-    this.loopDiagnostic = null
     return keptUp
   }
 
@@ -623,6 +632,21 @@ export class EventSimulator {
       })
     }
 
+    for (const [netId, keys] of this.powerFights) {
+      const rail = this.directNetState.get(netId) === '1' ? '+5V' : 'GND'
+      const pins = keys.map((k) => {
+        const [, icId, pin] = k.split(':')
+        const label = this.icMap.get(icId)?.def.pins.find((p) => p.pin === Number(pin))?.label
+        return { icId, text: `${icId} pin ${pin}${label ? ` (${label})` : ''}` }
+      })
+      list.push({
+        code: 'BUS_CONTENTION',
+        severity: 'error',
+        message: `${pins.map((p) => p.text).join(', ')} drive${pins.length === 1 ? 's' : ''} the opposite level into the ${rail} rail — that output is shorted. Don't wire chip outputs straight to a power rail.`,
+        icIds: [...new Set(pins.map((p) => p.icId))],
+      })
+    }
+
     for (const netId of this.contendedNets) {
       list.push({
         code: 'BUS_CONTENTION',
@@ -652,7 +676,9 @@ export class EventSimulator {
     this.timeNs = timestamp
     const batch: SimEvent[] = []
     while (!this.eventQueue.isEmpty && this.eventQueue.peek()!.timeNs === timestamp) {
-      batch.push(this.eventQueue.pop()!)
+      const ev = this.eventQueue.pop()!
+      if (ev.kind === 'DRIVE_PIN') this.pendingDrives--
+      batch.push(ev)
     }
     return batch
   }
@@ -712,7 +738,7 @@ export class EventSimulator {
   private recomputeNets(touched: Iterable<NetId>): Set<NetId> {
     const affected = new Set<NetId>()
     for (const netId of touched) {
-      this.directNetState.set(netId, resolveDrivers(this.netDrivers.get(netId)?.values() ?? []))
+      this.directNetState.set(netId, this.resolveDirect(netId))
       affected.add(netId)
       for (const { net } of this.resistorAdj.get(netId) ?? []) affected.add(net)
     }
@@ -740,6 +766,29 @@ export class EventSimulator {
     // LED current: I = (5V - Vf) / (R_anode + R_cathode), only for LEDs near what changed.
     for (const led of leds) this.ledStates.set(led.id, this.evaluateLed(led))
     return changed
+  }
+
+  /**
+   * Direct level of a net from its drivers. A +5V/GND supply is far stiffer than a 74LS output, so on a
+   * rail net the supply wins and any chip output driving the opposite level is recorded as a power fight
+   * (that pin is shorted) instead of turning the whole rail — and every chip on it — invalid.
+   */
+  private resolveDirect(netId: NetId): LogicLevel {
+    const drivers = this.netDrivers.get(netId)
+    if (!drivers) return 'Z'
+    const supply: LogicLevel[] = []
+    for (const [key, level] of drivers) if (key.startsWith('pwr:')) supply.push(level)
+    if (supply.length === 0) {
+      this.powerFights.delete(netId)
+      return resolveDrivers(drivers.values())
+    }
+    const level = resolveDrivers(supply) // both +5V and GND here is a real short: stays 'X'
+    const fighters = isStrong(level)
+      ? [...drivers].filter(([key, l]) => key.startsWith('ic:') && isStrong(l) && l !== level).map(([key]) => key)
+      : []
+    if (fighters.length > 0) this.powerFights.set(netId, fighters)
+    else this.powerFights.delete(netId)
+    return level
   }
 
   private evaluateLed(led: ExtractedLed): LedSimState {
@@ -933,5 +982,6 @@ export class EventSimulator {
       pin,
       level,
     })
+    this.pendingDrives++
   }
 }
