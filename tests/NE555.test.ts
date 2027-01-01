@@ -109,4 +109,28 @@ describe('NE555 Astable / Monostable Timer IC', () => {
     sim.advanceTo(220)
     expect(sim.getHoleState(outKey)).toBe('0')
   })
+
+  it('works as Ben Eater bistable SPDT switch debouncer (THRES=0, TRIG/RESET pulled HIGH)', () => {
+    let state = IC_NE555.createState!()
+    // Switch LEFT: TRIG=0, RESET̅=W1, THRES=0 -> latches OUT=1 with no oscillation wakeup
+    const left = IC_NE555.evaluate({ 2: '0', 4: 'W1', 6: '0' }, state, { timeNs: 0 })
+    expect(left.outputs[3]).toBe('1')
+    expect(left.nextWakeupNs).toBeUndefined()
+    state = left.nextState!
+
+    // Switch mid-travel (both pulled HIGH): TRIG=W1, RESET̅=W1, THRES=0 -> holds OUT=1
+    const holdHigh = IC_NE555.evaluate({ 2: 'W1', 4: 'W1', 6: '0' }, state, { timeNs: 10 })
+    expect(holdHigh.outputs[3]).toBe('1')
+    state = holdHigh.nextState!
+
+    // Switch RIGHT: TRIG=W1, RESET̅=0, THRES=0 -> resets OUT=0
+    const right = IC_NE555.evaluate({ 2: 'W1', 4: '0', 6: '0' }, state, { timeNs: 20 })
+    expect(right.outputs[3]).toBe('0')
+    expect(right.nextWakeupNs).toBeUndefined()
+    state = right.nextState!
+
+    // Switch mid-travel again: holds OUT=0
+    const holdLow = IC_NE555.evaluate({ 2: 'W1', 4: 'W1', 6: '0' }, state, { timeNs: 30 })
+    expect(holdLow.outputs[3]).toBe('0')
+  })
 })

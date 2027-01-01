@@ -111,12 +111,14 @@ export const IC_NE555: ICDef<StateNE555> = {
     const trig = toBoolean(trigRaw)
     const thres = toBoolean(thresRaw)
 
-    // Monostable / SR-latch mode when both trigger and threshold are actively driven
-    // (excluding both-LOW which runs as astable oscillation).
-    if (trig !== null && thres !== null && (trig || thres)) {
+    // Bistable / Monostable comparator mode when both TRIG and THRES are driven (not floating):
+    // - TRIG=0 (below 1/3 VCC) -> SET (OUT=1, DISCH='Z') — used by Ben Eater's SPDT debouncer!
+    // - TRIG=1, THRES=1 (above 2/3 VCC) -> RESET (OUT=0, DISCH='0')
+    // - TRIG=1, THRES=0 -> HOLD current state
+    if (trig !== null && thres !== null) {
       let nextHigh = state.outputHigh
-      if (!trig && thres) nextHigh = true // TRIG LOW sets output HIGH
-      else if (trig && thres) nextHigh = false // THRES HIGH (with TRIG HIGH) resets LOW
+      if (!trig) nextHigh = true
+      else if (thres) nextHigh = false
       return {
         outputs: outputsFor(nextHigh),
         nextState: { outputHigh: nextHigh, lastToggleNs: ctx.timeNs },
