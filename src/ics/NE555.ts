@@ -24,6 +24,7 @@ const MAX_HALF_PERIOD_NS = 1000
 export interface StateNE555 {
   readonly outputHigh: boolean
   readonly lastToggleNs: number
+  readonly pulseEndNs?: number
 }
 
 function halfPeriodFromParam(param: number | undefined): number {
@@ -80,12 +81,42 @@ export const IC_NE555: ICDef<StateNE555> = {
     const trigRaw = inputs[2]
     const thresRaw = inputs[6]
 
-    // Real-world astable RC mode when R1, R2, and C are wired to pins 7, 6, 2.
+    // Real-world RC mode (astable or monostable) when R/C network is wired to pins 7, 6, 2.
     if (ctx.rcTiming) {
+      if (ctx.rcTiming.mode === 'monostable') {
+        const trig = toBoolean(trigRaw)
+        const now = ctx.timeNs
+        let pulseEnd = state.pulseEndNs
+
+        if (trig === false) {
+          // Active-LOW trigger pulse starts (or holds) the monostable HIGH output
+          if (!state.outputHigh || pulseEnd === undefined) {
+            pulseEnd = now + ctx.rcTiming.tHighNs
+          }
+          return {
+            outputs: outputsFor(true),
+            nextState: { outputHigh: true, lastToggleNs: now, pulseEndNs: pulseEnd },
+            nextWakeupNs: pulseEnd,
+          }
+        }
+
+        if (state.outputHigh && pulseEnd !== undefined && now < pulseEnd) {
+          return {
+            outputs: outputsFor(true),
+            nextState: { outputHigh: true, lastToggleNs: state.lastToggleNs, pulseEndNs: pulseEnd },
+            nextWakeupNs: pulseEnd,
+          }
+        }
+
+        return {
+          outputs: outputsFor(false),
+          nextState: { outputHigh: false, lastToggleNs: now, pulseEndNs: undefined },
+        }
+      }
+
       const { tHighNs, tLowNs } = ctx.rcTiming
       let nextHigh = state.outputHigh
-      // Rebase timestamp if the simulator clock restarted after a rewire or potentiometer turn.
-      let nextLastToggle = ctx.timeNs < state.lastToggleNs ? ctx.timeNs : state.lastToggleNs
+      let nextLastToggle = state.lastToggleNs
       const activeDuration = nextHigh ? tHighNs : tLowNs
 
       if (ctx.timeNs >= nextLastToggle + activeDuration) {
@@ -125,7 +156,15 @@ export const IC_NE555: ICDef<StateNE555> = {
       }
     }
 
-    // Fallback astable oscillation mode (no external RC network wired).
+    // Fallback astable oscillation mode ONLY when `ctx.param` is explicitly provided (unit tests).
+    // On a live breadboard with unwired/floating TRIG & THRES, stay idle ('0') instead of spamming 1 MHz events.
+    if (ctx.param === undefined) {
+      return {
+        outputs: outputsFor(state.outputHigh),
+        nextState: state,
+      }
+    }
+
     const halfPeriodNs = halfPeriodFromParam(ctx.param)
     let nextHigh = state.outputHigh
     let nextLastToggle = ctx.timeNs < state.lastToggleNs ? ctx.timeNs : state.lastToggleNs

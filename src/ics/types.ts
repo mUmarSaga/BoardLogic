@@ -25,11 +25,13 @@ export interface PinDef {
 }
 
 export interface RCTiming {
-  /** Real-world HIGH duration in nanoseconds: ln(2) * (R1 + R2) * C */
+  /** 'astable' (TRIG==THRES) or 'monostable' (DISCH==THRES, push-button on TRIG). */
+  readonly mode?: 'astable' | 'monostable'
+  /** Real-world HIGH duration in nanoseconds: astable ln(2)*(R1+R2)*C, monostable ln(3)*R*C */
   readonly tHighNs: number
-  /** Real-world LOW duration in nanoseconds: ln(2) * R2 * C */
+  /** Real-world LOW duration in nanoseconds: astable ln(2)*R2*C, monostable 0 */
   readonly tLowNs: number
-  /** Resulting astable frequency in Hz: 1 / (tHigh + tLow) */
+  /** Resulting astable frequency in Hz (0 for monostable) */
   readonly frequencyHz: number
 }
 

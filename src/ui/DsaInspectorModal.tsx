@@ -148,7 +148,7 @@ export function DsaInspectorModal({
             </div>
             <div className="mt-2.5 rounded-lg bg-black/30 px-2.5 py-2 text-[11px] text-slate-400">
               {simRunning
-                ? `BFS weak pull-up/down queue active across ${netlist.resistors.length} resistor edge(s).`
+                ? `Incremental updates: each event re-resolves only the touched nets + their ${netlist.resistors.length}-edge resistor neighbors (weak pull-up/down).`
                 : 'Press ▶ Simulate to see live Min-Heap events and nanosecond timestamps.'}
             </div>
           </section>

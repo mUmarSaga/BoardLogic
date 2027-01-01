@@ -1,5 +1,4 @@
 import { MinHeap } from '../dsa/MinHeap'
-import { Queue } from '../dsa/Queue'
 import { isStrong, resolveDrivers, toBoolean, weaken, type LogicLevel } from './logic'
 import type { Diagnostic, ExtractedCapacitor, ExtractedIC, ExtractedLed, ExtractedResistor, NetId, Netlist } from './NetlistExtractor'
 import type { RCTiming } from '../ics/types'
@@ -18,6 +17,7 @@ const LED_MAX_SAFE_MA = 35 // Above 35mA burns out a standard 5mm LED
 const LED_MIN_VISIBLE_MA = 0.05
 
 const LN2 = Math.LN2 // 0.6931471805599453 — exact NE555 astable timing constant
+const MIN_RC_NS = 1_000 // 1µs floor (≤ 500 kHz); if the browser can't keep up the sim runs in slow motion instead
 
 /** Parse a capacitor value string like '10pF', '1nF', '0.1uF', '10µF', '1000uF' into Farads. */
 export function parseFarads(value: string): number {
@@ -32,9 +32,14 @@ export function parseFarads(value: string): number {
   return num
 }
 
+const MAX_SERIES_HOPS = 4
+
 /**
- * Compute effective resistance (Ω) between `startNet` and `endNet` across direct/parallel
- * resistors and 2-hop series chains (e.g. fixed resistor + potentiometer in series).
+ * Effective resistance (Ω) between `startNet` and `endNet`: every simple series chain of up to
+ * MAX_SERIES_HOPS resistors (e.g. 1kΩ + both halves of a pot) that avoids `forbidden` nets,
+ * with the chains combined in parallel.
+ * ponytail: parallel chains that share a resistor are double-counted; fine for 555 R1/R2 networks,
+ * a real nodal solve is the upgrade if someone builds resistor bridges.
  */
 function findEffectiveResistance(
   startNet: NetId,
@@ -44,30 +49,23 @@ function findEffectiveResistance(
 ): number | null {
   if (startNet === endNet) return null
   const branches: number[] = []
-
-  // Direct resistor edges between startNet and endNet.
-  for (const r of resistors) {
-    if ((r.netA === startNet && r.netB === endNet) || (r.netB === startNet && r.netA === endNet)) {
-      if (r.ohms > 0) branches.push(r.ohms)
-    }
-  }
-
-  // 2-hop series paths: startNet -> mid -> endNet (excluding power/control nodes).
-  for (const r1 of resistors) {
-    const mid = r1.netA === startNet ? r1.netB : r1.netB === startNet ? r1.netA : null
-    if (!mid || mid === endNet || forbidden.has(mid)) continue
-    for (const r2 of resistors) {
-      if (r2.id === r1.id) continue
-      const reachesEnd = (r2.netA === mid && r2.netB === endNet) || (r2.netB === mid && r2.netA === endNet)
-      if (reachesEnd && r1.ohms > 0 && r2.ohms > 0) {
-        branches.push(r1.ohms + r2.ohms)
+  const visited = new Set<NetId>([startNet])
+  const walk = (net: NetId, ohms: number, hops: number) => {
+    for (const r of resistors) {
+      const next = r.netA === net ? r.netB : r.netB === net ? r.netA : null
+      if (!next || r.ohms <= 0 || visited.has(next)) continue
+      if (next === endNet) branches.push(ohms + r.ohms)
+      else if (hops + 1 < MAX_SERIES_HOPS && !forbidden.has(next)) {
+        visited.add(next)
+        walk(next, ohms + r.ohms, hops + 1)
+        visited.delete(next)
       }
     }
   }
+  walk(startNet, 0, 0)
 
   if (branches.length === 0) return null
-  const invSum = branches.reduce((acc, r) => acc + 1 / r, 0)
-  return invSum > 0 ? 1 / invSum : null
+  return 1 / branches.reduce((acc, r) => acc + 1 / r, 0)
 }
 
 /** Sum parallel capacitors between `nodeNet` and `gndNet` in Farads. */
@@ -151,8 +149,12 @@ export class EventSimulator {
   private readonly directNetState = new Map<NetId, LogicLevel>()
   /** Final resolved state per net (including resistor weak pull-up/pull-down). */
   private readonly netState = new Map<NetId, LogicLevel>()
-  /** Resistor adjacency list for BFS weak-level propagation. */
-  private readonly resistorAdj = new Map<NetId, NetId[]>()
+  /** Resistor adjacency list (neighbor net + ohms) for weak-level propagation and LED current paths. */
+  private readonly resistorAdj = new Map<NetId, { net: NetId; ohms: number }[]>()
+  /** netId -> LEDs whose current path (within 2 resistor hops) touches that net. */
+  private readonly netToLeds = new Map<NetId, Set<ExtractedLed>>()
+  /** Events processed since the last timer wakeup; a circuit that never settles between wakeups is a loop. */
+  private eventsSinceWake = 0
   /** Inverted index: netId -> IC instanceIds whose inputs/power/bidirectional pins touch it. */
   private readonly netToDependentICs = new Map<NetId, Set<string>>()
 
@@ -188,13 +190,16 @@ export class EventSimulator {
     this.directNetState.clear()
     this.netState.clear()
     this.resistorAdj.clear()
+    this.netToLeds.clear()
+    this.eventsSinceWake = 0
     this.netToDependentICs.clear()
     this.unpoweredICs.clear()
     this.contendedNets.clear()
     this.ledStates.clear()
     this.ledVisualStates.clear()
     this.loopDiagnostic = null
-    this.timeNs = 0
+    // Sim time is NOT reset: preserved IC states (NE555 toggle/pulse timestamps) stay on the same clock
+    // across rewires and button presses.
     this.seq = 0
 
     if (options.icParams) {
@@ -216,11 +221,24 @@ export class EventSimulator {
       if (r.netA === r.netB) continue
       let listA = this.resistorAdj.get(r.netA)
       if (!listA) this.resistorAdj.set(r.netA, (listA = []))
-      listA.push(r.netB)
+      listA.push({ net: r.netB, ohms: r.ohms })
 
       let listB = this.resistorAdj.get(r.netB)
       if (!listB) this.resistorAdj.set(r.netB, (listB = []))
-      listB.push(r.netA)
+      listB.push({ net: r.netA, ohms: r.ohms })
+    }
+
+    // LED state depends on nets up to 2 resistor hops from its anode/cathode (see minResistanceToStrong).
+    for (const led of netlist.leds) {
+      for (const end of [led.anodeNet, led.cathodeNet]) {
+        for (const n1 of [end, ...(this.resistorAdj.get(end) ?? []).map((e) => e.net)]) {
+          for (const n of [n1, ...(this.resistorAdj.get(n1) ?? []).map((e) => e.net)]) {
+            let set = this.netToLeds.get(n)
+            if (!set) this.netToLeds.set(n, (set = new Set()))
+            set.add(led)
+          }
+        }
+      }
     }
 
     // Apply fixed power source drivers immediately.
@@ -285,11 +303,11 @@ export class EventSimulator {
     return this.icRCTiming.get(icId)
   }
 
-  /** Return the fastest RC oscillator frequency (Hz) active in the circuit, or null if none. */
+  /** Return the fastest astable RC oscillator frequency (Hz) active in the circuit, or null if none. */
   getFastestFrequencyHz(): number | null {
     let maxHz: number | null = null
     for (const rc of this.icRCTiming.values()) {
-      if (maxHz === null || rc.frequencyHz > maxHz) maxHz = rc.frequencyHz
+      if (rc.frequencyHz > 0 && (maxHz === null || rc.frequencyHz > maxHz)) maxHz = rc.frequencyHz
     }
     return maxHz
   }
@@ -301,21 +319,37 @@ export class EventSimulator {
     const dischNet = ic.pinToNet[7]
     const vccNet = ic.pinToNet[8]
     if (!gndNet || !trigNet || !thresNet || !dischNet || !vccNet) return undefined
-    // Standard astable 555 ties TRIG (pin 2) and THRES (pin 6) together.
-    if (trigNet !== thresNet) return undefined
 
-    const forbidden = new Set<NetId>([vccNet, gndNet, dischNet, trigNet])
-    const r1 = findEffectiveResistance(vccNet, dischNet, netlist.resistors, forbidden)
-    const r2 = findEffectiveResistance(dischNet, trigNet, netlist.resistors, forbidden)
-    const c = findEffectiveCapacitance(trigNet, gndNet, netlist.capacitors)
-    if (r1 === null || r2 === null || c === null) return undefined
+    // 1. Standard Astable 555: TRIG (pin 2) and THRES (pin 6) tied together
+    if (trigNet === thresNet) {
+      const forbidden = new Set<NetId>([vccNet, gndNet, dischNet, trigNet])
+      const r1 = findEffectiveResistance(vccNet, dischNet, netlist.resistors, forbidden)
+      const r2 = findEffectiveResistance(dischNet, trigNet, netlist.resistors, forbidden)
+      const c = findEffectiveCapacitance(trigNet, gndNet, netlist.capacitors)
+      if (r1 === null || r2 === null || c === null) return undefined
 
-    const tHighSec = LN2 * (r1 + r2) * c
-    const tLowSec = LN2 * r2 * c
-    const tHighNs = Math.max(100, Math.round(tHighSec * 1e9))
-    const tLowNs = Math.max(100, Math.round(tLowSec * 1e9))
-    const frequencyHz = 1e9 / (tHighNs + tLowNs)
-    return { tHighNs, tLowNs, frequencyHz }
+      const tHighSec = LN2 * (r1 + r2) * c
+      const tLowSec = LN2 * r2 * c
+      const tHighNs = Math.max(MIN_RC_NS, Math.round(tHighSec * 1e9))
+      const tLowNs = Math.max(MIN_RC_NS, Math.round(tLowSec * 1e9))
+      const frequencyHz = 1e9 / (tHighNs + tLowNs)
+      return { mode: 'astable', tHighNs, tLowNs, frequencyHz }
+    }
+
+    // 2. Standard Monostable 555 (Ben Eater single-step clock): DISCH (pin 7) & THRES (pin 6) tied together,
+    //    R between VCC and DISCH/THRES, C between DISCH/THRES and GND, trigger button on pin 2 (TRIG).
+    if (dischNet === thresNet) {
+      const forbidden = new Set<NetId>([vccNet, gndNet, dischNet, trigNet])
+      const r = findEffectiveResistance(vccNet, dischNet, netlist.resistors, forbidden)
+      const c = findEffectiveCapacitance(dischNet, gndNet, netlist.capacitors)
+      if (r === null || c === null) return undefined
+
+      const tPulseSec = Math.log(3) * r * c // Exact NE555 monostable pulse: ln(3)*R*C ≈ 1.0986*R*C
+      const tHighNs = Math.max(MIN_RC_NS, Math.round(tPulseSec * 1e9))
+      return { mode: 'monostable', tHighNs, tLowNs: 0, frequencyHz: 0 }
+    }
+
+    return undefined
   }
 
   /** Update a runtime parameter for a specific IC (e.g. potentiometer knob 0..1 for NE555). */
@@ -425,16 +459,13 @@ export class EventSimulator {
       nextSampleNs = Math.floor(minStart / intervalNs) * intervalNs + intervalNs
     }
 
+    let keptUp = true
     while (!this.eventQueue.isEmpty && this.eventQueue.peek()!.timeNs <= targetTimeNs) {
+      // Frame budget spent: stop here and let sim time lag behind (slow motion) instead of freezing the tab.
       if (processed >= maxEvents) {
-        this.loopDiagnostic = {
-          code: 'COMBINATIONAL_LOOP',
-          severity: 'error',
-          message: `Simulation event limit (${maxEvents}) exceeded before t=${targetTimeNs}ns.`,
-          icIds: [...recentICs],
-          netIds: [...recentNets],
-        }
-        return false
+        targetTimeNs = this.timeNs
+        keptUp = false
+        break
       }
 
       const nextTime = this.eventQueue.peek()!.timeNs
@@ -449,6 +480,22 @@ export class EventSimulator {
 
       const batch = this.popBatchAt(nextTime)
       processed += batch.length
+
+      // A correct circuit settles between timer wakeups; one that keeps switching on its own is a loop.
+      if (batch.some((ev) => ev.kind === 'WAKE_IC')) {
+        this.eventsSinceWake = 0
+        recentICs.clear()
+        recentNets.clear()
+      } else if ((this.eventsSinceWake += batch.length) > this.maxEventsPerStabilize) {
+        this.loopDiagnostic = {
+          code: 'COMBINATIONAL_LOOP',
+          severity: 'error',
+          message: `Combinational feedback loop: ${this.eventsSinceWake} events at t=${this.timeNs}ns without settling.`,
+          icIds: [...recentICs],
+          netIds: [...recentNets],
+        }
+        return false
+      }
 
       const dirtyNets = this.applyEventBatch(batch)
       for (const n of dirtyNets) recentNets.add(n)
@@ -519,7 +566,7 @@ export class EventSimulator {
       this.timeNs = targetTimeNs
     }
     this.loopDiagnostic = null
-    return true
+    return keptUp
   }
 
   getNetState(netId: NetId): LogicLevel {
@@ -598,7 +645,7 @@ export class EventSimulator {
   }
 
   private applyEventBatch(batch: readonly SimEvent[]): Set<NetId> {
-    let anyDirectChange = false
+    const touched = new Set<NetId>()
     for (const ev of batch) {
       if (ev.kind !== 'DRIVE_PIN' || ev.pin === undefined || ev.level === undefined) continue
       const ic = this.icMap.get(ev.icId)
@@ -614,11 +661,10 @@ export class EventSimulator {
       } else {
         drivers.set(driverKey, ev.level)
       }
-      anyDirectChange = true
+      touched.add(netId)
     }
 
-    if (!anyDirectChange) return new Set()
-    return this.recomputeAllNets()
+    return touched.size === 0 ? touched : this.recomputeNets(touched)
   }
 
   private collectDependentICs(batch: readonly SimEvent[], dirtyNets: ReadonlySet<NetId>): Set<string> {
@@ -640,85 +686,58 @@ export class EventSimulator {
     return icsToEval
   }
 
-  /**
-   * Recompute direct net states from active drivers, then run a BFS pass over resistor edges
-   * to propagate weak pull-up/pull-down levels ('W1'/'W0'). Returns the set of changed NetIds.
-   */
   private recomputeAllNets(): Set<NetId> {
+    return this.recomputeNets(this.netDrivers.keys())
+  }
+
+  /**
+   * Re-resolve only the nets whose drivers changed (`touched`) plus their resistor neighbors:
+   * a resistor carries a strong level exactly one hop as a weak 'W1'/'W0', so nothing further can change.
+   * Cost is O(touched + their resistors) per event instead of O(all nets + all LEDs).
+   * Returns the set of nets whose final level changed.
+   */
+  private recomputeNets(touched: Iterable<NetId>): Set<NetId> {
+    const affected = new Set<NetId>()
+    for (const netId of touched) {
+      this.directNetState.set(netId, resolveDrivers(this.netDrivers.get(netId)?.values() ?? []))
+      affected.add(netId)
+      for (const { net } of this.resistorAdj.get(netId) ?? []) affected.add(net)
+    }
+
     const changed = new Set<NetId>()
-    const weakContributions = new Map<NetId, LogicLevel[]>()
-    const queue = new Queue<NetId>()
-
-    // Pass 1: Resolve direct (non-resistor) drivers per net.
-    for (const [netId, drivers] of this.netDrivers) {
-      const level = resolveDrivers(drivers.values())
-      this.directNetState.set(netId, level)
-      if (isStrong(level)) {
-        queue.enqueue(netId)
+    const leds = new Set<ExtractedLed>()
+    for (const netId of affected) {
+      const weak: LogicLevel[] = []
+      for (const { net } of this.resistorAdj.get(netId) ?? []) {
+        const level = this.directNetState.get(net) ?? 'Z'
+        if (isStrong(level)) weak.push(weaken(level))
       }
-    }
-
-    // Pass 2: BFS from strong-driven nets across resistor edges to gather weak pull-up/down values.
-    const visited = new Set<NetId>()
-    while (!queue.isEmpty) {
-      const src = queue.dequeue()!
-      if (visited.has(src)) continue
-      visited.add(src)
-      const weakLevel = weaken(this.directNetState.get(src) ?? 'Z')
-      for (const neighbor of this.resistorAdj.get(src) ?? []) {
-        let contribs = weakContributions.get(neighbor)
-        if (!contribs) {
-          contribs = []
-          weakContributions.set(neighbor, contribs)
-        }
-        contribs.push(weakLevel)
-      }
-    }
-
-    // Pass 3: Combine direct level + weak resistor contributions for final resolved state.
-    this.contendedNets.clear()
-    for (const [netId, drivers] of this.netDrivers) {
-      const prev = this.netState.get(netId) ?? 'Z'
       const direct = this.directNetState.get(netId) ?? 'Z'
-      const weak = weakContributions.get(netId)
-      const next = weak ? resolveDrivers([direct, ...weak]) : direct
+      const next = weak.length > 0 ? resolveDrivers([direct, ...weak]) : direct
 
-      this.netState.set(netId, next)
-      if (next === 'X' && this.hasTrueContention(drivers.values(), weak)) {
+      this.contendedNets.delete(netId)
+      if (next === 'X' && this.hasTrueContention(this.netDrivers.get(netId)?.values() ?? [], weak)) {
         this.contendedNets.add(netId)
       }
-      if (next !== prev) {
-        changed.add(netId)
-      }
+      if (next !== (this.netState.get(netId) ?? 'Z')) changed.add(netId)
+      this.netState.set(netId, next)
+      for (const led of this.netToLeds.get(netId) ?? []) leds.add(led)
     }
 
-    this.recomputeLedStates()
+    // LED current: I = (5V - Vf) / (R_anode + R_cathode), only for LEDs near what changed.
+    for (const led of leds) this.ledStates.set(led.id, this.evaluateLed(led))
     return changed
   }
 
-  /**
-   * Compute live LED forward current, perceptual brightness, and overcurrent burnout
-   * using Ohm's Law: I = (5V - Vf) / (R_anode + R_cathode).
-   */
-  private recomputeLedStates(): void {
-    this.ledStates.clear()
-    const nl = this.netlist
-    if (!nl || nl.leds.length === 0) return
-
-    for (const led of nl.leds) {
-      this.ledStates.set(led.id, this.evaluateLed(led, nl.resistors))
-    }
-  }
-
-  private evaluateLed(led: ExtractedLed, resistors: readonly ExtractedResistor[]): LedSimState {
+  private evaluateLed(led: ExtractedLed): LedSimState {
     const anodeLevel = this.netState.get(led.anodeNet) ?? 'Z'
     const cathodeLevel = this.netState.get(led.cathodeNet) ?? 'Z'
     if (toBoolean(anodeLevel) !== true || toBoolean(cathodeLevel) !== false) {
       return { status: 'off', brightness: 0, currentMa: 0 }
     }
 
-    const rAnode = this.minResistanceToStrong(led.anodeNet, '1', resistors)
-    const rCathode = this.minResistanceToStrong(led.cathodeNet, '0', resistors)
+    const rAnode = this.minResistanceToStrong(led.anodeNet, '1')
+    const rCathode = this.minResistanceToStrong(led.cathodeNet, '0')
     if (rAnode === null || rCathode === null) {
       return { status: 'off', brightness: 0, currentMa: 0 }
     }
@@ -738,27 +757,19 @@ export class EventSimulator {
   }
 
   /** Minimum series resistance (Ω) from `startNet` to any strongly driven `targetLevel` ('1' or '0') net. */
-  private minResistanceToStrong(
-    startNet: NetId,
-    targetLevel: '0' | '1',
-    resistors: readonly ExtractedResistor[],
-  ): number | null {
+  private minResistanceToStrong(startNet: NetId, targetLevel: '0' | '1'): number | null {
     if (this.directNetState.get(startNet) === targetLevel) return 0
 
     // Check 1-hop and 2-hop resistor paths (covers single resistor, series resistors, and potentiometers).
     let best: number | null = null
-    for (const r1 of resistors) {
-      const n1 = r1.netA === startNet ? r1.netB : r1.netB === startNet ? r1.netA : null
-      if (!n1) continue
-      if (this.directNetState.get(n1) === targetLevel) {
-        best = best === null ? r1.ohms : Math.min(best, r1.ohms)
+    for (const e1 of this.resistorAdj.get(startNet) ?? []) {
+      if (this.directNetState.get(e1.net) === targetLevel) {
+        best = best === null ? e1.ohms : Math.min(best, e1.ohms)
         continue
       }
-      for (const r2 of resistors) {
-        if (r2.id === r1.id) continue
-        const n2 = r2.netA === n1 ? r2.netB : r2.netB === n1 ? r2.netA : null
-        if (n2 && n2 !== startNet && this.directNetState.get(n2) === targetLevel) {
-          const sum = r1.ohms + r2.ohms
+      for (const e2 of this.resistorAdj.get(e1.net) ?? []) {
+        if (e2.net !== startNet && this.directNetState.get(e2.net) === targetLevel) {
+          const sum = e1.ohms + e2.ohms
           best = best === null ? sum : Math.min(best, sum)
         }
       }
@@ -810,7 +821,7 @@ export class EventSimulator {
 
     // Include any weak pull-up/pull-down from adjacent strong resistor neighbors.
     const weak: LogicLevel[] = []
-    for (const neighbor of this.resistorAdj.get(netId) ?? []) {
+    for (const { net: neighbor } of this.resistorAdj.get(netId) ?? []) {
       const nLevel = this.directNetState.get(neighbor) ?? 'Z'
       if (isStrong(nLevel)) weak.push(weaken(nLevel))
     }

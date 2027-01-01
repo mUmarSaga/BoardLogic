@@ -370,14 +370,20 @@ export default function App() {
     nl: Netlist,
     netStates: ReadonlyMap<string, LogicLevel>,
     timeNs: number,
+    resolvedProbeNets?: readonly { readonly id: string; readonly netId?: string }[],
   ) => {
     const map = waveBuffersRef.current
-    const activeProbes = probesRef.current
+    const entries =
+      resolvedProbeNets ??
+      probesRef.current.map((probe) => {
+        const h = holeAt(probe.pos, boards)
+        return { id: probe.id, netId: h ? nl.holeToNet.get(h.key) : undefined }
+      })
     const activeIds = new Set<string>()
 
-    for (const probe of activeProbes) {
-      activeIds.add(probe.id)
-      let st = map.get(probe.id)
+    for (const { id, netId } of entries) {
+      activeIds.add(id)
+      let st = map.get(id)
       if (!st) {
         st = {
           buf: new CircularBuffer<LogicLevel>(WAVEFORM_CAPACITY),
@@ -385,10 +391,8 @@ export default function App() {
           lastRiseNs: null,
           freqHz: null,
         }
-        map.set(probe.id, st)
+        map.set(id, st)
       }
-      const h = holeAt(probe.pos, boards)
-      const netId = h ? nl.holeToNet.get(h.key) : undefined
       const lvl: LogicLevel = netId ? netStates.get(netId) ?? 'Z' : 'Z'
       st.buf.push(lvl)
 
@@ -470,7 +474,7 @@ export default function App() {
     })
     const sim = simRef.current
     sim.loadNetlist(nl)
-    sim.stabilize()
+    sim.advanceTo(sim.currentTimeNs + 10_000) // Settle logic for 10µs (sim time keeps running across reloads)
     const snap = sim.getSnapshot()
     for (const p of parts) {
       if (p instanceof SevenSegDisplay) {
@@ -485,24 +489,41 @@ export default function App() {
     setSimData({ netlist: nl, snapshot: snap })
   }, [boards, wires, parts, powerPins, resistors, pots, slideSwitches, leds, capacitors, simRunning, simRev])
 
-  // Real-time clock ticker for self-timed chips (e.g. NE555) with true sub-frame oscilloscope sampling.
+  // Real-time clock ticker for self-timed chips (e.g. NE555 astable & monostable) with fast sub-frame sampling.
   useEffect(() => {
     if (!simRunning) return
     const FRAME_MS = 30
+    // ~10ms of engine work per frame on a laptop; busier circuits run in slow motion instead of freezing.
+    const FRAME_EVENT_BUDGET = 20_000
     const id = setInterval(() => {
       const sim = simRef.current
       if (sim.pendingEventCount === 0) return
       const sampleNs = computeEffectiveSampleNs(sim, waveTimebase)
       setSimData((prev) => {
         if (!prev) return prev
+        const activeProbes = probesRef.current
+        const resolvedProbeNets =
+          activeProbes.length > 0
+            ? activeProbes.map((probe) => {
+                const h = holeAt(probe.pos, boards)
+                return { id: probe.id, netId: h ? prev.netlist.holeToNet.get(h.key) : undefined }
+              })
+            : undefined
+
         let sampled = false
-        sim.advanceTo(sim.currentTimeNs + FRAME_MS * 1_000_000, 25_000, {
-          intervalNs: sampleNs,
-          onSample: (t, netStates) => {
-            pushWaveformNetStates(prev.netlist, netStates, t)
-            sampled = true
-          },
-        })
+        sim.advanceTo(
+          sim.currentTimeNs + FRAME_MS * 1_000_000,
+          FRAME_EVENT_BUDGET,
+          resolvedProbeNets
+            ? {
+                intervalNs: sampleNs,
+                onSample: (t, netStates) => {
+                  pushWaveformNetStates(prev.netlist, netStates, t, resolvedProbeNets)
+                  sampled = true
+                },
+              }
+            : undefined,
+        )
         const snap = sim.getSnapshot()
         for (const p of parts) {
           if (p instanceof SevenSegDisplay) {
