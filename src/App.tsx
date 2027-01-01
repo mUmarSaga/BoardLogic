@@ -180,14 +180,12 @@ function WireView({
   ghost,
   removing,
   highlighted,
-  netGlowColor,
   onHover,
   onDelete,
 }: Wire & {
   ghost?: boolean
   removing?: boolean
   highlighted?: boolean
-  netGlowColor?: string
   onHover?: (over: boolean) => void
   onDelete?: () => void
 }) {
@@ -215,9 +213,6 @@ function WireView({
       onContextMenu={(e) => { e.preventDefault(); onDelete?.() }}
     >
       {highlighted && <polyline points={full} stroke="#ef4444" strokeOpacity={0.75} strokeWidth={1.05} {...round} />}
-      {!highlighted && netGlowColor && (
-        <polyline points={full} stroke={netGlowColor} strokeOpacity={0.65} strokeWidth={1.15} {...round} />
-      )}
       <polyline points={line} transform="translate(0.08 0.18)" stroke="#000" strokeOpacity={0.35} strokeWidth={0.5} {...round} />
       {lead(pts[0], a)}
       {lead(pts[n - 1], b)}
@@ -1026,52 +1021,8 @@ export default function App() {
       }
       if (pinInfo) break
     }
-    return {
-      boardId: mouseHole.boardId,
-      level,
-      pinInfo,
-      holeCount: netId ? simData.netlist.netToHoles.get(netId)?.length ?? 0 : 0,
-    }
+    return { boardId: mouseHole.boardId, level, pinInfo }
   }, [mouseHole, simData, parts])
-
-  // Live Union-Find Net Highlighting: hover any hole in Simulating mode to glow every hole & wire in that net
-  const hoveredNetOverlay = useMemo(() => {
-    if (!simRunning || !simData || !mouseHole) return null
-    const netId = simData.netlist.holeToNet.get(mouseHole.key)
-    if (!netId) return null
-    const holeKeys = simData.netlist.netToHoles.get(netId)
-    if (!holeKeys || holeKeys.length === 0) return null
-
-    const level: LogicLevel = simData.snapshot.netStates.get(netId) ?? 'Z'
-    const color =
-      level === '1' || level === 'W1'
-        ? '#34d399'
-        : level === '0' || level === 'W0'
-          ? '#38bdf8'
-          : level === 'X'
-            ? '#ef4444'
-            : '#fbbf24'
-
-    const boardMap = new Map(boards.map((b) => [b.id, b]))
-    const pts: Pt[] = []
-    for (const k of holeKeys) {
-      const [bId, lxStr, lyStr] = k.split(':')
-      const b = boardMap.get(bId)
-      if (!b) continue
-      pts.push({ x: b.x + Number(lxStr), y: b.y + Number(lyStr) })
-    }
-
-    const wireIndices = new Set<number>()
-    wires.forEach((w, idx) => {
-      const h0 = holeAt(w.pts[0], boards)
-      const h1 = holeAt(w.pts[w.pts.length - 1], boards)
-      if ((h0 && simData.netlist.holeToNet.get(h0.key) === netId) || (h1 && simData.netlist.holeToNet.get(h1.key) === netId)) {
-        wireIndices.add(idx)
-      }
-    })
-
-    return { netId, color, pts, wireIndices }
-  }, [simRunning, simData, mouseHole, boards, wires])
 
   // Short-Circuit & Bus-Contention Smoke Warning overlays (recover cleanly once wire is removed)
   const smokeOverlays = useMemo(() => {
@@ -1657,7 +1608,6 @@ export default function App() {
               {...w}
               removing={!simRunning && removing}
               highlighted={!simRunning && removing && removeHover?.kind === 'wire' && removeHover.index === i}
-              netGlowColor={hoveredNetOverlay?.wireIndices.has(i) ? hoveredNetOverlay.color : undefined}
               onHover={(over) =>
                 setRemoveHover((h) =>
                   over ? { kind: 'wire', index: i } : h?.kind === 'wire' && h.index === i ? null : h,
@@ -1853,24 +1803,6 @@ export default function App() {
           )}
           {hover && <circle cx={hover.x} cy={hover.y} r={0.45} fill="none" stroke={tool ?? '#38bdf8'} strokeWidth={0.12} pointerEvents="none" />}
           {last && tool && <WireView pts={[...path, next]} color={tool} ghost />}
-
-          {/* Live Union-Find Net Highlighting (Simulating mode hover) */}
-          {hoveredNetOverlay && (
-            <g pointerEvents="none">
-              {hoveredNetOverlay.pts.map((pt, i) => (
-                <circle
-                  key={i}
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={0.44}
-                  fill={hoveredNetOverlay.color}
-                  fillOpacity={0.28}
-                  stroke={hoveredNetOverlay.color}
-                  strokeWidth={0.14}
-                />
-              ))}
-            </g>
-          )}
 
           {/* Short-Circuit & Contention Smoke Warning Overlays */}
           {smokeOverlays.map((s) => (
@@ -2277,9 +2209,6 @@ export default function App() {
           <span className={`font-mono font-medium ${LEVEL_BADGE[probeInfo.level].text}`}>
             {LEVEL_BADGE[probeInfo.level].label}
           </span>
-          {probeInfo.holeCount > 0 && (
-            <span className="font-mono text-slate-400">· {probeInfo.holeCount} holes</span>
-          )}
           {probeInfo.pinInfo && <span className="font-mono text-slate-300">· {probeInfo.pinInfo}</span>}
         </div>
       )}
