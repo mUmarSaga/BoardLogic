@@ -110,6 +110,7 @@ export type DiagnosticCode =
   | 'UNCONNECTED_POWER_PIN'
   | 'LED_OVERCURRENT'
   | 'COMBINATIONAL_LOOP'
+  | 'TIMER_NO_RC'
 
 export interface Diagnostic {
   readonly code: DiagnosticCode

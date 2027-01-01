@@ -600,6 +600,19 @@ export class EventSimulator {
       }
     }
 
+    // A 555 wired as a timer (pin 6 tied to pin 2 or pin 7) but with no R/C path can never time out.
+    for (const ic of this.icMap.values()) {
+      if (ic.def.id !== 'NE555' || this.icRCTiming.has(ic.instanceId)) continue
+      const thres = ic.pinToNet[6]
+      if (!thres || (thres !== ic.pinToNet[2] && thres !== ic.pinToNet[7])) continue
+      list.push({
+        code: 'TIMER_NO_RC',
+        severity: 'warning',
+        message: `${ic.instanceId}: pin 6 is wired for timing but needs a resistor from +5V to pin 7 and a capacitor from pin 6 to GND — without them the output never times out.`,
+        icIds: [ic.instanceId],
+      })
+    }
+
     for (const icId of this.unpoweredICs) {
       const ic = this.icMap.get(icId)
       list.push({

@@ -175,6 +175,7 @@ export function deserializeCircuit(rawJson: string): DeserializeResult {
     }))
 
   const parts: DipPart[] = []
+  const seenIcIds = new Set<string>()
   for (const sp of data.parts) {
     if (!sp || typeof sp !== 'object') continue
     if (sp.kind === 'ic') {
@@ -183,7 +184,9 @@ export function deserializeCircuit(rawJson: string): DeserializeResult {
         warnings.push(`Skipped unknown IC "${sp.defId}".`)
         continue
       }
-      const ic = new DipIC(def, sp.instanceId)
+      // Files saved before the id fix can hold two chips with one id; the simulator keys chips by id.
+      const ic = new DipIC(def, seenIcIds.has(sp.instanceId) ? undefined : sp.instanceId)
+      seenIcIds.add(ic.instanceId)
       ic.x = Number(sp.x) || 0
       ic.y = Number(sp.y) || ic.snapY(0)
       if (sp.memoryBase64) {

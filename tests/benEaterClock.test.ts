@@ -101,4 +101,11 @@ describe("Ben Eater clock module (astable + monostable NE555)", () => {
 
     expect(sim.getDiagnostics().filter((d) => d.severity === 'error')).toEqual([])
   })
+
+  it('warns when a monostable 555 has no timing resistor', () => {
+    const nl = netlist()
+    const sim = new EventSimulator()
+    sim.loadNetlist({ ...nl, resistors: nl.resistors.filter((r) => r.id !== 'r-mono') })
+    expect(sim.getDiagnostics().some((d) => d.code === 'TIMER_NO_RC' && d.icIds?.includes('mono'))).toBe(true)
+  })
 })

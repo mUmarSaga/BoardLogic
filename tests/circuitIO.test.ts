@@ -108,4 +108,17 @@ describe('circuitIO (Export / Import)', () => {
     expect(() => deserializeCircuit(JSON.stringify({ format: 'other', version: 1 }))).toThrow(/Not a BoardLogic/)
     expect(() => deserializeCircuit(JSON.stringify({ format: 'boardlogic', version: 99 }))).toThrow(/Unsupported/)
   })
+
+  it('gives chips unique ids: duplicates in old files are renamed and new chips never reuse a loaded id', () => {
+    const json = JSON.stringify({
+      format: 'boardlogic', version: 1, boards: [], wires: [], powerPins: [], resistors: [], leds: [],
+      parts: [
+        { kind: 'ic', defId: '74LS08', instanceId: '74LS08-7', x: 5, y: 12 },
+        { kind: 'ic', defId: '74LS08', instanceId: '74LS08-7', x: 20, y: 12 },
+      ],
+    })
+    const ids = deserializeCircuit(json).state.parts.map((p) => (p as DipIC).instanceId)
+    expect(new Set(ids).size).toBe(2)
+    expect(ids).not.toContain(new DipIC(IC_74LS08).instanceId)
+  })
 })

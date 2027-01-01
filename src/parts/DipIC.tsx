@@ -20,6 +20,9 @@ export class DipIC extends DipPart {
   ) {
     super(def.pinsPerSide, def.rowSpan ?? 3)
     this.instanceId = instanceId ?? nextICInstanceId(def.id)
+    // Keep the counter ahead of loaded ids (import/presets) so a newly placed chip never reuses one.
+    const n = Number(this.instanceId.match(/-(\d+)$/)?.[1])
+    if (n > icInstanceSeq) icInstanceSeq = n
     this.programmedState = programmedState ?? def.createState?.()
   }
 
