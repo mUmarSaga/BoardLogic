@@ -57,9 +57,12 @@ export interface SidebarProps {
   readonly onToggleRemove: () => void
   readonly placingBoard: boolean
   readonly onTogglePlaceBoard: () => void
+  readonly placingRail: boolean
+  readonly onTogglePlaceRail: () => void
   readonly selectedBoard: Board | null
   readonly canRestoreTop: boolean
   readonly canRestoreBottom: boolean
+  readonly onRotateBoard: (id: string) => void
   readonly onDuplicateBoard: (id: string) => void
   readonly onDeleteBoard: (id: string) => void
   readonly onRestoreRail: (id: string, side: RailSide) => void
@@ -111,9 +114,12 @@ export function Sidebar({
   onToggleRemove,
   placingBoard,
   onTogglePlaceBoard,
+  placingRail,
+  onTogglePlaceRail,
   selectedBoard,
   canRestoreTop,
   canRestoreBottom,
+  onRotateBoard,
   onDuplicateBoard,
   onDeleteBoard,
   onRestoreRail,
@@ -266,6 +272,18 @@ export function Sidebar({
           </button>
 
           <button
+            className={`flex-1 rounded-lg px-2 py-1.5 font-medium transition-colors ${
+              placingRail
+                ? 'bg-amber-500/30 text-amber-200 ring-1 ring-amber-400/70'
+                : 'bg-white/[0.06] text-slate-300 hover:bg-white/10'
+            }`}
+            onClick={onTogglePlaceRail}
+            title="Spawn a standalone rotatable 2-line Bus / Power Strip (press R to rotate 90°)"
+          >
+            {placingRail ? 'Snap…' : '+ Strip'}
+          </button>
+
+          <button
             title="Collapse sidebar"
             className="rounded-lg bg-white/[0.05] px-2 py-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
             onClick={onToggleCollapse}
@@ -277,7 +295,18 @@ export function Sidebar({
         {/* Contextual Selected Board Actions */}
         {selectedBoard && (
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-sky-500/10 p-1.5 ring-1 ring-sky-400/25">
-            <span className="mr-auto font-mono text-[10px] text-sky-300">Board {selectedBoard.id}</span>
+            <span className="mr-auto font-mono text-[10px] text-sky-300">
+              {selectedBoard.kind === 'rail' ? `Strip ${selectedBoard.id}` : `Board ${selectedBoard.id}`}
+            </span>
+            {selectedBoard.kind === 'rail' && (
+              <button
+                className="rounded bg-amber-500/25 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/35"
+                title="Rotate bus strip 90° (R)"
+                onClick={() => onRotateBoard(selectedBoard.id)}
+              >
+                Rotate 90°
+              </button>
+            )}
             <button
               className="rounded bg-white/10 px-2 py-0.5 text-[11px] hover:bg-white/20"
               onClick={() => onDuplicateBoard(selectedBoard.id)}
@@ -290,7 +319,7 @@ export function Sidebar({
             >
               Del
             </button>
-            {!selectedBoard.topRail && (
+            {selectedBoard.kind !== 'rail' && !selectedBoard.topRail && (
               <button
                 disabled={!canRestoreTop}
                 className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] hover:bg-white/20 disabled:opacity-35"
@@ -299,7 +328,7 @@ export function Sidebar({
                 +Top Rail
               </button>
             )}
-            {!selectedBoard.bottomRail && (
+            {selectedBoard.kind !== 'rail' && !selectedBoard.bottomRail && (
               <button
                 disabled={!canRestoreBottom}
                 className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] hover:bg-white/20 disabled:opacity-35"
@@ -312,8 +341,9 @@ export function Sidebar({
         )}
 
         {/* Active tool hint */}
-        {(placeTool || wireTool || removing) && (
+        {(placeTool || wireTool || removing || placingRail) && (
           <div className="rounded-lg bg-white/[0.04] px-2.5 py-1.5 text-[11px] leading-snug text-sky-200/90">
+            {placingRail && 'Click to place Bus Strip. Press R to rotate horizontal/vertical. Esc exits.'}
             {removing && 'Hover & click any IC, wire, part, or rail to remove. Esc exits.'}
             {wireTool && 'Click hole → bend → double-click hole. ⌫ undo bend, Esc stop.'}
             {placeTool?.kind === 'power' && `Click any hole to plug ${placeTool.level === '1' ? '+5V' : 'GND'}. Esc exits.`}

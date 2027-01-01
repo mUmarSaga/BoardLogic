@@ -155,6 +155,28 @@ export function extractNetlist(input: NetlistInput): Netlist {
 
   // 1. Union internal breadboard metal strips.
   for (const board of boards) {
+    // Standalone rotatable power/bus rail strip (2 continuous 50-hole strips, horizontal or vertical)
+    if (board.kind === 'rail') {
+      if (board.rotation === 90) {
+        for (const rx of [1.5, 2.5]) {
+          const anchor = holeKey(board.id, rx, RAIL_X[0])
+          dsu.makeSet(anchor)
+          for (let i = 1; i < RAIL_X.length; i++) {
+            dsu.union(anchor, holeKey(board.id, rx, RAIL_X[i]))
+          }
+        }
+      } else {
+        for (const ry of [1.5, 2.5]) {
+          const anchor = holeKey(board.id, RAIL_X[0], ry)
+          dsu.makeSet(anchor)
+          for (let i = 1; i < RAIL_X.length; i++) {
+            dsu.union(anchor, holeKey(board.id, RAIL_X[i], ry))
+          }
+        }
+      }
+      continue
+    }
+
     // Terminal strips: 5-hole vertical tie-strips a–e (rows 0..4) and f–j (rows 5..9).
     for (let c = 0; c < COLS; c++) {
       const x = colX(c)

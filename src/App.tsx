@@ -13,6 +13,8 @@ import {
   onRail,
   snapBoard,
   type Board,
+  type BoardRotation,
+  type BoardShape,
   type Pt,
   type RailSide,
   type SnapGuide,
@@ -244,6 +246,8 @@ export default function App() {
   const [boards, setBoards] = useState<Board[]>(() => [makeBoard(0, 0, 'b1')])
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null)
   const [placingBoard, setPlacingBoard] = useState(false)
+  const [placingRail, setPlacingRail] = useState(false)
+  const [railRotation, setRailRotation] = useState<BoardRotation>(90)
   const [removing, setRemoving] = useState(false)
   const [removeHover, setRemoveHover] = useState<RemoveTarget | null>(null)
   const [view, setView] = useState<View>(() => fit([makeBoard(0, 0, 'b1')]))
@@ -493,6 +497,7 @@ export default function App() {
     setPath([])
     setPlaceTool(null)
     setPlacingBoard(false)
+    setPlacingRail(false)
     setRemoving(false)
     setRemoveHover(null)
     setHeld(null)
@@ -514,6 +519,18 @@ export default function App() {
         return
       }
       if (e.code === 'Space') { spaceDown.current = true; return }
+      if (e.key === 'r' || e.key === 'R') {
+        if (simRunning) return
+        if (placingRail) {
+          setRailRotation((rot) => (rot === 90 ? 0 : 90))
+          return
+        }
+        if (selectedBoardId) {
+          const sel = boards.find((b) => b.id === selectedBoardId)
+          if (sel?.kind === 'rail') rotateBoard(sel.id)
+        }
+        return
+      }
       if (e.key === 'x' || e.key === 'X') {
         if (!simRunning && !boardDrag.current && !held) {
           setRemoving((r) => !r)
@@ -522,6 +539,7 @@ export default function App() {
           setPath([])
           setPlaceTool(null)
           setPlacingBoard(false)
+          setPlacingRail(false)
         }
         return
       }
@@ -533,6 +551,7 @@ export default function App() {
           return
         }
         if (placingBoard) { setPlacingBoard(false); return }
+        if (placingRail) { setPlacingRail(false); return }
         if (removing) { setRemoving(false); setRemoveHover(null); return }
         if (placeTool) {
           if ((placeTool.kind === 'resistor' || placeTool.kind === 'led' || placeTool.kind === 'capacitor') && placeTool.start) {
@@ -566,7 +585,7 @@ export default function App() {
       removeEventListener('keydown', onKeyDown)
       removeEventListener('keyup', onKeyUp)
     }
-  }, [path, held, placingBoard, removing, tool, placeTool, editingEeprom, simRunning, boards, wires, parts, powerPins, resistors, capacitors, pots, slideSwitches, leds])
+  }, [path, held, placingBoard, placingRail, selectedBoardId, removing, tool, placeTool, editingEeprom, simRunning, boards, wires, parts, powerPins, resistors, capacitors, pots, slideSwitches, leds])
 
   const toWorld = (e: React.PointerEvent): Pt => ({ x: (e.clientX - view.x) / view.k, y: (e.clientY - view.y) / view.k })
   const last = path[path.length - 1]
@@ -632,14 +651,47 @@ export default function App() {
     setBoards((bs) => bs.map((b) => (b.id === boardId ? nextBoard : b)))
   }
 
+  const rotateBoard = (id: string) => {
+    const target = boards.find((b) => b.id === id)
+    if (!target || target.kind !== 'rail') return
+    const hasAttached =
+      wires.some((w) => onBoard(w.pts[0], target) || onBoard(w.pts[w.pts.length - 1], target)) ||
+      powerPins.some((p) => onBoard(p.pos, target)) ||
+      resistors.some((r) => onBoard(r.a, target) || onBoard(r.b, target)) ||
+      leds.some((l) => onBoard(l.anode, target) || onBoard(l.cathode, target)) ||
+      capacitors.some((c) => onBoard(c.a, target) || onBoard(c.b, target))
+    if (hasAttached) {
+      showToast('Remove attached wires/parts from the strip before rotating', true)
+      return
+    }
+    const nextRotation: BoardRotation = target.rotation === 90 ? 0 : 90
+    const nextShape: BoardShape = { topRail: true, bottomRail: false, kind: 'rail', rotation: nextRotation }
+    const snapped = snapBoard({ x: target.x, y: target.y }, nextShape, boards, id)
+    const candidate: Board = { ...target, x: snapped.pos.x, y: snapped.pos.y, rotation: nextRotation }
+    if (boardsOverlap(candidate, boards, id)) {
+      showToast('Not enough free space to rotate strip here', true)
+      return
+    }
+    recordUndo('Rotate bus strip')
+    setBoards((bs) => bs.map((b) => (b.id === id ? candidate : b)))
+  }
+
   const duplicateBoard = (id: string) => {
     const src = boards.find((b) => b.id === id)
     if (!src) return
-    recordUndo('Duplicate board')
+    recordUndo(src.kind === 'rail' ? 'Duplicate bus strip' : 'Duplicate board')
     const slot = adjacentSlot(src, boards)
     const dx = slot.x - src.x
     const dy = slot.y - src.y
-    const copy: Board = { id: nextBoardId(), x: slot.x, y: slot.y, topRail: src.topRail, bottomRail: src.bottomRail }
+    const copy: Board = {
+      id: nextBoardId(),
+      x: slot.x,
+      y: slot.y,
+      topRail: src.topRail,
+      bottomRail: src.bottomRail,
+      ...(src.kind ? { kind: src.kind } : {}),
+      ...(src.rotation ? { rotation: src.rotation } : {}),
+    }
     const clonedParts = parts
       .filter((p) => onBoard({ x: p.x, y: p.y }, src))
       .map((p) => {
@@ -1007,9 +1059,15 @@ export default function App() {
     ? !selectedBoard.bottomRail && !boardsOverlap({ ...selectedBoard, bottomRail: true }, boards, selectedBoard.id)
     : false
 
-  const placedShape = { topRail: true, bottomRail: true }
-  const placedSnap = placingBoard
-    ? snapBoard({ x: mouse.x - BOARD_W / 2, y: mouse.y - BOARD_H / 2 }, placedShape, boards)
+  const placingAnyBoard = placingBoard || placingRail
+  const placedShape: BoardShape = placingRail
+    ? { topRail: true, bottomRail: false, kind: 'rail', rotation: railRotation }
+    : { topRail: true, bottomRail: true, kind: 'breadboard', rotation: 0 }
+  const placedSize = boardBounds({ x: 0, y: 0, ...placedShape })
+  const placedW = placedSize.right - placedSize.left
+  const placedH = placedSize.bottom - placedSize.top
+  const placedSnap = placingAnyBoard
+    ? snapBoard({ x: mouse.x - placedW / 2, y: mouse.y - placedH / 2 }, placedShape, boards)
     : null
   const placedValid = placedSnap ? !boardsOverlap({ ...placedSnap.pos, ...placedShape }, boards) : false
 
@@ -1116,13 +1174,16 @@ export default function App() {
           pan.current = { x: e.clientX, y: e.clientY }
           return
         }
-        if (placingBoard && placedSnap) {
+        if (placingAnyBoard && placedSnap) {
           if (placedValid) {
-            recordUndo('Add board')
-            const added = makeBoard(placedSnap.pos.x, placedSnap.pos.y)
+            recordUndo(placingRail ? 'Add bus strip' : 'Add board')
+            const added: Board = placingRail
+              ? { id: nextBoardId(), x: placedSnap.pos.x, y: placedSnap.pos.y, topRail: true, bottomRail: false, kind: 'rail', rotation: railRotation }
+              : makeBoard(placedSnap.pos.x, placedSnap.pos.y)
             setBoards((bs) => [...bs, added])
             setSelectedBoardId(added.id)
             setPlacingBoard(false)
+            setPlacingRail(false)
           }
           return
         }
@@ -1259,7 +1320,12 @@ export default function App() {
             drag.dragging = true
           }
           const raw = { x: w.x - drag.offset.x, y: w.y - drag.offset.y }
-          const shape = { topRail: drag.origBoard.topRail, bottomRail: drag.origBoard.bottomRail }
+          const shape: BoardShape = {
+            topRail: drag.origBoard.topRail,
+            bottomRail: drag.origBoard.bottomRail,
+            kind: drag.origBoard.kind,
+            rotation: drag.origBoard.rotation,
+          }
           const { pos, guides } = snapBoard(raw, shape, boards, drag.boardId)
           const valid = !boardsOverlap({ ...pos, ...shape }, boards, drag.boardId)
           const dx = pos.x - drag.origBoard.x
@@ -1356,23 +1422,26 @@ export default function App() {
             const isSelected = !simRunning && !removing && selectedBoardId === b.id
             const isDragging = dragVisual?.boardId === b.id
             const invalid = isDragging && !dragVisual.valid
-            const top = b.topRail ? 0 : RAIL_H
-            const height = BOARD_H - (b.topRail ? 0 : RAIL_H) - (b.bottomRail ? 0 : RAIL_H)
+            const zb = boardBounds({ x: 0, y: 0, topRail: b.topRail, bottomRail: b.bottomRail, kind: b.kind, rotation: b.rotation })
+            const top = zb.top
+            const width = zb.right - zb.left
+            const height = zb.bottom - zb.top
+            const isStandaloneRail = b.kind === 'rail'
             const topHover = !simRunning && removing && removeHover?.kind === 'rail' && removeHover.boardId === b.id && removeHover.side === 'top'
             const botHover = !simRunning && removing && removeHover?.kind === 'rail' && removeHover.boardId === b.id && removeHover.side === 'bottom'
             return (
               <g
                 key={b.id}
                 transform={`translate(${b.x} ${b.y})`}
-                className={!simRunning && !tool && !placeTool && !held && !placingBoard && !removing ? 'cursor-grab' : undefined}
+                className={!simRunning && !tool && !placeTool && !held && !placingAnyBoard && !removing ? 'cursor-grab' : undefined}
                 opacity={invalid ? 0.55 : 1}
               >
-                <Breadboard topRail={b.topRail} bottomRail={b.bottomRail} />
+                <Breadboard topRail={b.topRail} bottomRail={b.bottomRail} kind={b.kind} rotation={b.rotation} />
                 {(isSelected || invalid) && (
                   <rect
                     x={-0.15}
                     y={top - 0.15}
-                    width={BOARD_W + 0.3}
+                    width={width + 0.3}
                     height={height + 0.3}
                     rx={0.65}
                     fill={invalid ? '#ef4444' : 'none'}
@@ -1382,7 +1451,31 @@ export default function App() {
                     pointerEvents="none"
                   />
                 )}
-                {removing && b.topRail && (
+                {removing && isStandaloneRail && (
+                  <rect
+                    x={0}
+                    y={0}
+                    width={width}
+                    height={height}
+                    rx={0.45}
+                    className="cursor-pointer"
+                    fill={topHover ? '#ef4444' : 'transparent'}
+                    fillOpacity={topHover ? 0.26 : 0}
+                    stroke={topHover ? '#ef4444' : 'none'}
+                    strokeWidth={0.25}
+                    onPointerEnter={() => setRemoveHover({ kind: 'rail', boardId: b.id, side: 'top' })}
+                    onPointerLeave={() =>
+                      setRemoveHover((h) => (h?.kind === 'rail' && h.boardId === b.id && h.side === 'top' ? null : h))
+                    }
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 || spaceDown.current) return
+                      e.stopPropagation()
+                      deleteBoard(b.id)
+                      setRemoveHover(null)
+                    }}
+                  />
+                )}
+                {removing && !isStandaloneRail && b.topRail && (
                   <rect
                     x={0}
                     y={0}
@@ -1405,7 +1498,7 @@ export default function App() {
                     }}
                   />
                 )}
-                {removing && b.bottomRail && (
+                {removing && !isStandaloneRail && b.bottomRail && (
                   <rect
                     x={0}
                     y={BOARD_H - RAIL_H}
@@ -1432,14 +1525,14 @@ export default function App() {
             )
           })}
 
-          {placingBoard && placedSnap && (
+          {placingAnyBoard && placedSnap && (
             <g transform={`translate(${placedSnap.pos.x} ${placedSnap.pos.y})`} opacity={placedValid ? 0.72 : 0.35} pointerEvents="none">
-              <Breadboard />
+              <Breadboard {...placedShape} />
               <rect
                 x={-0.15}
                 y={-0.15}
-                width={BOARD_W + 0.3}
-                height={BOARD_H + 0.3}
+                width={placedW + 0.3}
+                height={placedH + 0.3}
                 rx={0.65}
                 fill={placedValid ? 'none' : '#ef4444'}
                 fillOpacity={placedValid ? 0 : 0.25}
@@ -1963,9 +2056,16 @@ export default function App() {
             clearTools()
             setPlacingBoard(nextVal)
           }}
+          placingRail={placingRail}
+          onTogglePlaceRail={() => {
+            const nextVal = !placingRail
+            clearTools()
+            setPlacingRail(nextVal)
+          }}
           selectedBoard={selectedBoard}
           canRestoreTop={canRestoreTop}
           canRestoreBottom={canRestoreBottom}
+          onRotateBoard={rotateBoard}
           onDuplicateBoard={duplicateBoard}
           onDeleteBoard={deleteBoard}
           onRestoreRail={restoreRail}

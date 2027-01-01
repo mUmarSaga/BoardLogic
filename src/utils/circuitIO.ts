@@ -163,6 +163,8 @@ export function deserializeCircuit(rawJson: string): DeserializeResult {
     y: Number(b.y) || 0,
     topRail: b.topRail !== false,
     bottomRail: b.bottomRail !== false,
+    ...(b.kind === 'rail' ? { kind: 'rail' as const } : {}),
+    ...(b.rotation === 90 ? { rotation: 90 as const } : {}),
   }))
 
   const wires: WireData[] = data.wires
