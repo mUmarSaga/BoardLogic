@@ -94,6 +94,24 @@ const makeBoard = (x: number, y: number, id = nextBoardId()): Board => ({ id, x,
 
 let compSeq = 0
 const nextCompId = (prefix: string) => `${prefix}${++compSeq}`
+const idNum = (id: string) => Number(id.match(/(\d+)$/)?.[1]) || 0
+
+/**
+ * After loading a file/preset: move the id counters past every loaded id, and rename duplicate ids
+ * (older saves could contain them). Duplicate ids break remove/hover and leave ghost elements in React.
+ */
+function claimIds<T extends { boards: { id: string }[] }>(state: T, lists: { id: string }[][]): T {
+  boardSeq = Math.max(boardSeq, ...state.boards.map((b) => idNum(b.id)))
+  compSeq = Math.max(compSeq, ...lists.flat().map((x) => idNum(x.id)))
+  const seen = new Set<string>()
+  for (const list of lists) {
+    list.forEach((x, i) => {
+      if (seen.has(x.id)) list[i] = { ...x, id: nextCompId(x.id.replace(/\d+$/, '')) }
+      seen.add(list[i].id)
+    })
+  }
+  return state
+}
 
 const fit = (boards: Board[]): View => {
   if (!boards.length) {
@@ -928,6 +946,7 @@ export default function App() {
     setSimRunning(false)
     setShowPresets(false)
     setSelectedBoardId(null)
+    claimIds(state, [state.powerPins, state.resistors, state.capacitors, state.pots, state.slideSwitches, state.leds])
     setBoards(state.boards)
     setWires(state.wires)
     setParts(state.parts)
@@ -937,8 +956,6 @@ export default function App() {
     setPots(state.pots)
     setSlideSwitches(state.slideSwitches)
     setLeds(state.leds)
-    boardSeq = Math.max(boardSeq, state.boards.length + 10)
-    compSeq = Math.max(compSeq, 40)
     setView(fit(state.boards))
     showToast(`Loaded "${preset.name}" — press ▶ Simulate to run`)
   }
@@ -989,6 +1006,7 @@ export default function App() {
     try {
       const text = await file.text()
       const { state, warnings } = deserializeCircuit(text)
+      claimIds(state, [state.powerPins, state.resistors, state.capacitors, state.pots, state.slideSwitches, state.leds])
       recordUndo(`Import ${file.name}`)
       clearTools()
       setSimRunning(false)
@@ -1002,12 +1020,6 @@ export default function App() {
       setPots(state.pots)
       setSlideSwitches(state.slideSwitches)
       setLeds(state.leds)
-      // Advance ID counters past any imported IDs to avoid collisions.
-      boardSeq = Math.max(boardSeq, state.boards.length + 10)
-      compSeq = Math.max(
-        compSeq,
-        state.powerPins.length + state.resistors.length + state.capacitors.length + state.pots.length + state.slideSwitches.length + state.leds.length + 10,
-      )
       setView(fit(state.boards))
       const suffix = warnings.length ? ` (${warnings.length} warning${warnings.length > 1 ? 's' : ''})` : ''
       showToast(`Imported ${file.name}: ${state.boards.length} board${state.boards.length === 1 ? '' : 's'}, ${state.parts.length} parts${suffix}`)
