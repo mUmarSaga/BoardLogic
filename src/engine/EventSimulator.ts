@@ -101,6 +101,13 @@ export interface SimulatorOptions {
   readonly icParams?: Readonly<Record<string, number>>
 }
 
+export interface SampleOptions {
+  /** Exact simulation-time sampling step in nanoseconds (e.g. 250_000 for 250µs/sample). */
+  readonly intervalNs: number
+  /** Invoked at every exact `intervalNs` boundary crossed during `advanceTo()`. */
+  readonly onSample: (timeNs: number, netStates: ReadonlyMap<NetId, LogicLevel>) => void
+}
+
 export interface SimulatorSnapshot {
   readonly timeNs: number
   readonly netStates: ReadonlyMap<NetId, LogicLevel>
@@ -152,6 +159,7 @@ export class EventSimulator {
   private readonly unpoweredICs = new Set<string>()
   private readonly contendedNets = new Set<NetId>()
   private readonly ledStates = new Map<string, LedSimState>()
+  private readonly ledVisualStates = new Map<string, LedSimState>()
   private loopDiagnostic: Diagnostic | null = null
   private maxEventsPerStabilize = DEFAULT_MAX_EVENTS
 
@@ -184,6 +192,7 @@ export class EventSimulator {
     this.unpoweredICs.clear()
     this.contendedNets.clear()
     this.ledStates.clear()
+    this.ledVisualStates.clear()
     this.loopDiagnostic = null
     this.timeNs = 0
     this.seq = 0
@@ -276,6 +285,15 @@ export class EventSimulator {
     return this.icRCTiming.get(icId)
   }
 
+  /** Return the fastest RC oscillator frequency (Hz) active in the circuit, or null if none. */
+  getFastestFrequencyHz(): number | null {
+    let maxHz: number | null = null
+    for (const rc of this.icRCTiming.values()) {
+      if (maxHz === null || rc.frequencyHz > maxHz) maxHz = rc.frequencyHz
+    }
+    return maxHz
+  }
+
   private extractNE555Timing(ic: ExtractedIC, netlist: Netlist): RCTiming | undefined {
     const gndNet = ic.pinToNet[1]
     const trigNet = ic.pinToNet[2]
@@ -365,11 +383,47 @@ export class EventSimulator {
   /**
    * Advance the simulation clock up to `targetTimeNs`, processing all scheduled events
    * (including periodic timer wakeups like NE555) with timestamp <= `targetTimeNs`.
+   *
+   * - Integrates exact LED ON-time across the frame so LEDs blinking faster than human
+   *   flicker fusion (~50–60 Hz, ≥2 toggles/frame) appear as a steady duty-cycle glow.
+   * - Optionally emits exact sub-frame samples at `sampleOpts.intervalNs` boundaries so
+   *   high-frequency waveforms (e.g. 500 Hz) render accurately with zero 60 fps aliasing.
    */
-  advanceTo(targetTimeNs: number, maxEvents = this.maxEventsPerStabilize): boolean {
+  advanceTo(
+    targetTimeNs: number,
+    maxEvents = this.maxEventsPerStabilize,
+    sampleOpts?: SampleOptions,
+  ): boolean {
+    const startTimeNs = this.timeNs
+    const totalDt = Math.max(0, targetTimeNs - startTimeNs)
     let processed = 0
     const recentICs = new Set<string>()
     const recentNets = new Set<NetId>()
+
+    // Track per-LED ON-time and toggle count across this frame for persistence-of-vision fusion.
+    const ledAccum = new Map<
+      string,
+      { lastTime: number; wasLit: boolean; onTimeNs: number; toggles: number; peakBrightness: number; peakMa: number }
+    >()
+    for (const [id, st] of this.ledStates) {
+      const lit = st.status === 'lit'
+      ledAccum.set(id, {
+        lastTime: startTimeNs,
+        wasLit: lit,
+        onTimeNs: 0,
+        toggles: 0,
+        peakBrightness: lit ? st.brightness : 0,
+        peakMa: lit ? st.currentMa : 0,
+      })
+    }
+
+    // Sub-frame exact-timestamp waveform sampling (capped to latest 160 points per frame for speed).
+    const intervalNs = sampleOpts && sampleOpts.intervalNs > 0 ? sampleOpts.intervalNs : 0
+    let nextSampleNs = Infinity
+    if (intervalNs > 0 && targetTimeNs > startTimeNs) {
+      const minStart = Math.max(startTimeNs, targetTimeNs - 160 * intervalNs)
+      nextSampleNs = Math.floor(minStart / intervalNs) * intervalNs + intervalNs
+    }
 
     while (!this.eventQueue.isEmpty && this.eventQueue.peek()!.timeNs <= targetTimeNs) {
       if (processed >= maxEvents) {
@@ -384,11 +438,40 @@ export class EventSimulator {
       }
 
       const nextTime = this.eventQueue.peek()!.timeNs
+
+      // Emit any exact sub-frame samples that fall strictly before `nextTime`.
+      if (sampleOpts && intervalNs > 0) {
+        while (nextSampleNs < nextTime && nextSampleNs <= targetTimeNs) {
+          sampleOpts.onSample(nextSampleNs, this.netState)
+          nextSampleNs += intervalNs
+        }
+      }
+
       const batch = this.popBatchAt(nextTime)
       processed += batch.length
 
       const dirtyNets = this.applyEventBatch(batch)
       for (const n of dirtyNets) recentNets.add(n)
+
+      // Update LED persistence-of-vision accumulators after net changes at `nextTime`.
+      if (dirtyNets.size > 0 && ledAccum.size > 0) {
+        for (const [id, acc] of ledAccum) {
+          const st = this.ledStates.get(id)
+          const nowLit = st?.status === 'lit'
+          if (acc.wasLit && nextTime > acc.lastTime) {
+            acc.onTimeNs += nextTime - acc.lastTime
+          }
+          if (nowLit !== acc.wasLit) {
+            acc.toggles++
+            acc.wasLit = nowLit
+          }
+          if (nowLit && st) {
+            if (st.brightness > acc.peakBrightness) acc.peakBrightness = st.brightness
+            if (st.currentMa > acc.peakMa) acc.peakMa = st.currentMa
+          }
+          acc.lastTime = nextTime
+        }
+      }
 
       const icsToEval = this.collectDependentICs(batch, dirtyNets)
       for (const icId of icsToEval) {
@@ -397,9 +480,45 @@ export class EventSimulator {
       }
     }
 
+    // Flush remaining sub-frame waveform samples up to `targetTimeNs`.
+    if (sampleOpts && intervalNs > 0) {
+      while (nextSampleNs <= targetTimeNs) {
+        sampleOpts.onSample(nextSampleNs, this.netState)
+        nextSampleNs += intervalNs
+      }
+    }
+
+    // Finalize LED visual states (steady duty-cycle glow when toggling >= 2x per frame).
+    if (totalDt > 0) {
+      for (const [id, st] of this.ledStates) {
+        if (st.status === 'burned') {
+          this.ledVisualStates.set(id, st)
+          continue
+        }
+        const acc = ledAccum.get(id)
+        if (acc) {
+          if (acc.wasLit && targetTimeNs > acc.lastTime) {
+            acc.onTimeNs += targetTimeNs - acc.lastTime
+          }
+          if (acc.toggles >= 2) {
+            const duty = Math.min(1, Math.max(0, acc.onTimeNs / totalDt))
+            const baseB = acc.peakBrightness || 0.85
+            this.ledVisualStates.set(id, {
+              status: 'lit',
+              brightness: Math.min(1, Math.max(0.25, baseB * duty)),
+              currentMa: acc.peakMa * duty,
+            })
+            continue
+          }
+        }
+        this.ledVisualStates.set(id, st)
+      }
+    }
+
     if (targetTimeNs > this.timeNs) {
       this.timeNs = targetTimeNs
     }
+    this.loopDiagnostic = null
     return true
   }
 
@@ -412,9 +531,9 @@ export class EventSimulator {
     return netId ? this.getNetState(netId) : 'Z'
   }
 
-  /** Return live LED brightness, estimated current (mA), and burnout status. */
+  /** Return live LED brightness, estimated current (mA), and burnout status (with flicker fusion). */
   getLedState(ledId: string): LedSimState {
-    return this.ledStates.get(ledId) ?? { status: 'off', brightness: 0, currentMa: 0 }
+    return this.ledVisualStates.get(ledId) ?? this.ledStates.get(ledId) ?? { status: 'off', brightness: 0, currentMa: 0 }
   }
 
   getDiagnostics(): Diagnostic[] {

@@ -45,7 +45,7 @@ import type { LogicLevel } from './engine/logic'
 import { EepromModal } from './ui/EepromModal'
 import { Sidebar, type PlaceTool } from './ui/Sidebar'
 import { SchematicView } from './ui/SchematicView'
-import { WaveformPanel, type WaveformChannel } from './ui/WaveformPanel'
+import { WaveformPanel, type WaveformChannel, type WaveTimebase } from './ui/WaveformPanel'
 import { BooleanModal } from './ui/BooleanModal'
 import { DsaInspectorModal } from './ui/DsaInspectorModal'
 import { buildSchematicLayout } from './engine/SchematicLayout'
@@ -239,6 +239,7 @@ export default function App() {
   const [, setHistoryTick] = useState(0)
   const [waveTick, setWaveTick] = useState(0)
   const [showWaveforms, setShowWaveforms] = useState(false)
+  const [waveTimebase, setWaveTimebase] = useState<WaveTimebase>('auto')
   const [showBoolean, setShowBoolean] = useState(false)
   const [showDsaInspector, setShowDsaInspector] = useState(false)
   const [showPresets, setShowPresets] = useState(false)
@@ -339,7 +340,7 @@ export default function App() {
   const boardDrag = useRef<BoardDrag | null>(null)
   const spaceDown = useRef(false)
 
-  const recordWaveformSample = (nl: Netlist, snap: SimulatorSnapshot) => {
+  const pushWaveformNetStates = (nl: Netlist, netStates: ReadonlyMap<string, LogicLevel>) => {
     const map = waveBuffersRef.current
     const activeIds = new Set<string>()
 
@@ -359,7 +360,7 @@ export default function App() {
           entry = { label: `${ic.def.id} · ${pinDef.label}`, buf: new CircularBuffer<LogicLevel>(WAVEFORM_CAPACITY) }
           map.set(id, entry)
         }
-        entry.buf.push(snap.netStates.get(netId) ?? 'Z')
+        entry.buf.push(netStates.get(netId) ?? 'Z')
       }
     }
 
@@ -372,14 +373,29 @@ export default function App() {
         entry = { label: `LED · ${led.id}`, buf: new CircularBuffer<LogicLevel>(WAVEFORM_CAPACITY) }
         map.set(id, entry)
       }
-      entry.buf.push(snap.netStates.get(led.anodeNet) ?? 'Z')
+      entry.buf.push(netStates.get(led.anodeNet) ?? 'Z')
     }
 
     // Prune channels whose components were removed
     for (const key of [...map.keys()]) {
       if (!activeIds.has(key)) map.delete(key)
     }
+  }
+
+  const recordWaveformSample = (nl: Netlist, snap: SimulatorSnapshot) => {
+    pushWaveformNetStates(nl, snap.netStates)
     setWaveTick((t) => t + 1)
+  }
+
+  const computeEffectiveSampleNs = (sim: EventSimulator, tb: WaveTimebase): number => {
+    if (tb !== 'auto') return tb
+    const fastestHz = sim.getFastestFrequencyHz()
+    if (fastestHz && fastestHz > 0) {
+      // ~8 samples per full cycle => ~10 crisp cycles visible across 80-sample window
+      const ideal = Math.round(1e9 / (fastestHz * 8))
+      return Math.max(10_000, Math.min(50_000_000, ideal))
+    }
+    return 30_000_000
   }
 
   // Live simulation runs ONLY in Simulating mode; Switching back to Editing turns simulation off cleanly.
@@ -433,16 +449,25 @@ export default function App() {
     setSimData({ netlist: nl, snapshot: snap })
   }, [boards, wires, parts, powerPins, resistors, pots, slideSwitches, leds, capacitors, simRunning, simRev])
 
-  // Real-time clock ticker for self-timed chips (e.g. NE555) when pending events exist.
+  // Real-time clock ticker for self-timed chips (e.g. NE555) with true sub-frame oscilloscope sampling.
   useEffect(() => {
     if (!simRunning) return
+    const FRAME_MS = 30
     const id = setInterval(() => {
       const sim = simRef.current
       if (sim.pendingEventCount === 0) return
-      sim.advanceTo(sim.currentTimeNs + 50_000_000) // 50ms real time = 50,000,000ns
-      const snap = sim.getSnapshot()
+      const sampleNs = computeEffectiveSampleNs(sim, waveTimebase)
       setSimData((prev) => {
         if (!prev) return prev
+        let sampled = false
+        sim.advanceTo(sim.currentTimeNs + FRAME_MS * 1_000_000, 25_000, {
+          intervalNs: sampleNs,
+          onSample: (_t, netStates) => {
+            pushWaveformNetStates(prev.netlist, netStates)
+            sampled = true
+          },
+        })
+        const snap = sim.getSnapshot()
         for (const p of parts) {
           if (p instanceof SevenSegDisplay) {
             p.updateFromLevels((pin) => {
@@ -452,12 +477,12 @@ export default function App() {
             })
           }
         }
-        recordWaveformSample(prev.netlist, snap)
+        if (sampled) setWaveTick((t) => t + 1)
         return { ...prev, snapshot: snap }
       })
-    }, 50)
+    }, FRAME_MS)
     return () => clearInterval(id)
-  }, [simRunning, parts, boards])
+  }, [simRunning, parts, boards, waveTimebase])
 
   // React registers wheel listeners as passive, so preventDefault needs a native listener.
   useEffect(() => {
@@ -2166,6 +2191,14 @@ export default function App() {
           channels={waveformChannels}
           simRunning={simRunning}
           capacity={WAVEFORM_CAPACITY}
+          timebase={waveTimebase}
+          effectiveSampleNs={computeEffectiveSampleNs(simRef.current, waveTimebase)}
+          fastestHz={simRunning ? simRef.current.getFastestFrequencyHz() : null}
+          onChangeTimebase={(tb) => {
+            setWaveTimebase(tb)
+            for (const entry of waveBuffersRef.current.values()) entry.buf.clear()
+            setWaveTick((t) => t + 1)
+          }}
           onClear={() => {
             for (const entry of waveBuffersRef.current.values()) entry.buf.clear()
             setWaveTick((t) => t + 1)

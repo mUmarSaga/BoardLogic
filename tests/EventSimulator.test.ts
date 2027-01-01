@@ -384,4 +384,61 @@ describe('EventSimulator', () => {
     expect(sim.getLedState('led_bright').brightness).toBeGreaterThan(sim.getLedState('led_dim').brightness)
     expect(sim.getLedState('led_off').status).toBe('off')
   })
+
+  it('fuses fast (~480 Hz) LED blinking into a steady glow and captures true sub-frame waveform samples', () => {
+    const b = board()
+    const tmr = new DipIC(IC_NE555, 'u555_fast')
+    tmr.x = 10
+    tmr.y = 12
+    const nl = extractNetlist({
+      boards: [b],
+      wires: [
+        ...powerWiresFor(tmr),
+        // RESET (pin 4) -> VCC, TRIG (pin 2) <-> THRES (pin 6)
+        { pts: [{ x: tmr.pinHole(4).x, y: 15 }, { x: RAIL_X[15], y: 1.5 }] },
+        { pts: [{ x: tmr.pinHole(2).x, y: 14 }, { x: tmr.pinHole(6).x, y: 7 }] },
+      ],
+      parts: [tmr],
+      powerSources: [
+        { id: 'vcc', pos: VCC_HOLE, level: '1' },
+        { id: 'gnd', pos: GND_HOLE, level: '0' },
+      ],
+      resistors: [
+        // R1 = 1kΩ, R2 = 1kΩ, C = 1µF -> ~480.9 Hz
+        { id: 'r1', a: { x: RAIL_X[8], y: 1.5 }, b: { x: tmr.pinHole(7).x, y: 6 }, ohms: 1000 },
+        { id: 'r2', a: { x: tmr.pinHole(7).x, y: 7 }, b: { x: tmr.pinHole(6).x, y: 6 }, ohms: 1000 },
+        { id: 'rled', a: { x: tmr.pinHole(3).x, y: 14 }, b: { x: 20, y: 14 }, ohms: 470 },
+      ],
+      capacitors: [
+        { id: 'c1', a: { x: tmr.pinHole(2).x, y: 15 }, b: { x: RAIL_X[8], y: 2.5 }, value: '1uF' },
+      ],
+      leds: [
+        { id: 'led_fast', anode: { x: 20, y: 15 }, cathode: { x: RAIL_X[16], y: 2.5 } },
+      ],
+    })
+
+    const sim = new EventSimulator()
+    sim.loadNetlist(nl)
+    sim.advanceTo(1000)
+
+    const outNet = nl.ics[0].pinToNet[3]!
+    const sampled: string[] = []
+    // Advance 30ms with 250µs sub-frame sampling (~8 samples per 2.08ms period)
+    sim.advanceTo(30_001_000, 10_000, {
+      intervalNs: 250_000,
+      onSample: (_t, states) => sampled.push(states.get(outNet) ?? 'Z'),
+    })
+
+    // LED should fuse into a steady lit glow across the 30ms frame (not randomly off!)
+    expect(sim.getLedState('led_fast').status).toBe('lit')
+    expect(sim.getLedState('led_fast').brightness).toBeGreaterThan(0.2)
+
+    // Sub-frame sampler captured ~120 exact points with genuine HIGH/LOW transitions (~480 Hz)
+    expect(sampled.length).toBeGreaterThan(80)
+    let edges = 0
+    for (let i = 1; i < sampled.length; i++) {
+      if (sampled[i] !== sampled[i - 1]) edges++
+    }
+    expect(edges).toBeGreaterThan(20)
+  })
 })
