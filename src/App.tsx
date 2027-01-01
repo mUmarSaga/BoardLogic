@@ -231,15 +231,46 @@ function WireView({
 
 const WAVEFORM_CAPACITY = 80
 
+const PROBE_COLORS = [
+  '#34d399', // emerald
+  '#38bdf8', // sky
+  '#fbbf24', // amber
+  '#c084fc', // purple
+  '#fb7185', // rose
+  '#22d3ee', // cyan
+  '#fb923c', // orange
+  '#a3e635', // lime
+] as const
+
+type LogicProbe = {
+  readonly id: string
+  readonly channelNum: number
+  readonly color: string
+  readonly pos: Pt
+}
+
+type ProbeWaveState = {
+  readonly buf: CircularBuffer<LogicLevel>
+  lastHigh: boolean | null
+  lastRiseNs: number | null
+  freqHz: number | null
+}
+
+let probeSeq = 0
+
 export default function App() {
   const ref = useRef<HTMLDivElement>(null)
   const simRef = useRef<EventSimulator>(new EventSimulator())
   const historyRef = useRef<HistoryManager>(new HistoryManager(60))
-  const waveBuffersRef = useRef<Map<string, { label: string; buf: CircularBuffer<LogicLevel> }>>(new Map())
+  const waveBuffersRef = useRef<Map<string, ProbeWaveState>>(new Map())
   const [, setHistoryTick] = useState(0)
   const [waveTick, setWaveTick] = useState(0)
   const [showWaveforms, setShowWaveforms] = useState(false)
   const [waveTimebase, setWaveTimebase] = useState<WaveTimebase>('auto')
+  const [probes, setProbes] = useState<LogicProbe[]>([])
+  const probesRef = useRef<LogicProbe[]>([])
+  probesRef.current = probes
+  const [placingProbe, setPlacingProbe] = useState(false)
   const [showBoolean, setShowBoolean] = useState(false)
   const [showDsaInspector, setShowDsaInspector] = useState(false)
   const [showPresets, setShowPresets] = useState(false)
@@ -340,58 +371,68 @@ export default function App() {
   const boardDrag = useRef<BoardDrag | null>(null)
   const spaceDown = useRef(false)
 
-  const pushWaveformNetStates = (nl: Netlist, netStates: ReadonlyMap<string, LogicLevel>) => {
+  const pushWaveformNetStates = (
+    nl: Netlist,
+    netStates: ReadonlyMap<string, LogicLevel>,
+    timeNs: number,
+  ) => {
     const map = waveBuffersRef.current
+    const activeProbes = probesRef.current
     const activeIds = new Set<string>()
 
-    // Track every IC OUTPUT pin (e.g. NE555 OUT, 74LS161 QA..QD, 74LS04 1Y..6Y)
-    for (const ic of nl.ics) {
-      for (const pinDef of ic.def.pins) {
-        if (pinDef.role !== 'OUTPUT') continue
-        const netId = ic.pinToNet[pinDef.pin]
-        if (!netId) continue
-        // Only auto-track pins that are either wired or on timer/counter/register chips
-        const wired = (nl.netToHoles.get(netId)?.length ?? 0) > 5
-        if (!wired && ic.def.category !== 'timer') continue
-        const id = `${ic.instanceId}:${pinDef.pin}`
-        activeIds.add(id)
-        let entry = map.get(id)
-        if (!entry) {
-          entry = { label: `${ic.def.id} · ${pinDef.label}`, buf: new CircularBuffer<LogicLevel>(WAVEFORM_CAPACITY) }
-          map.set(id, entry)
+    for (const probe of activeProbes) {
+      activeIds.add(probe.id)
+      let st = map.get(probe.id)
+      if (!st) {
+        st = {
+          buf: new CircularBuffer<LogicLevel>(WAVEFORM_CAPACITY),
+          lastHigh: null,
+          lastRiseNs: null,
+          freqHz: null,
         }
-        entry.buf.push(netStates.get(netId) ?? 'Z')
+        map.set(probe.id, st)
+      }
+      const h = holeAt(probe.pos, boards)
+      const netId = h ? nl.holeToNet.get(h.key) : undefined
+      const lvl: LogicLevel = netId ? netStates.get(netId) ?? 'Z' : 'Z'
+      st.buf.push(lvl)
+
+      const isHigh = lvl === '1' || lvl === 'W1'
+      const isLow = lvl === '0' || lvl === 'W0'
+      if (isHigh || isLow) {
+        if (st.lastHigh === false && isHigh) {
+          if (st.lastRiseNs !== null && timeNs > st.lastRiseNs) {
+            const instHz = 1e9 / (timeNs - st.lastRiseNs)
+            st.freqHz = st.freqHz === null ? instHz : st.freqHz * 0.6 + instHz * 0.4
+          }
+          st.lastRiseNs = timeNs
+        }
+        st.lastHigh = isHigh
+      }
+      // If no rising edge for > 2.5 seconds of sim time, show as DC
+      if (st.lastRiseNs !== null && timeNs - st.lastRiseNs > 2_500_000_000) {
+        st.freqHz = null
       }
     }
 
-    // Track every LED anode
-    for (const led of nl.leds) {
-      const id = `led:${led.id}`
-      activeIds.add(id)
-      let entry = map.get(id)
-      if (!entry) {
-        entry = { label: `LED · ${led.id}`, buf: new CircularBuffer<LogicLevel>(WAVEFORM_CAPACITY) }
-        map.set(id, entry)
-      }
-      entry.buf.push(netStates.get(led.anodeNet) ?? 'Z')
-    }
-
-    // Prune channels whose components were removed
     for (const key of [...map.keys()]) {
       if (!activeIds.has(key)) map.delete(key)
     }
   }
 
   const recordWaveformSample = (nl: Netlist, snap: SimulatorSnapshot) => {
-    pushWaveformNetStates(nl, snap.netStates)
+    pushWaveformNetStates(nl, snap.netStates, snap.timeNs)
     setWaveTick((t) => t + 1)
   }
 
   const computeEffectiveSampleNs = (sim: EventSimulator, tb: WaveTimebase): number => {
     if (tb !== 'auto') return tb
-    const fastestHz = sim.getFastestFrequencyHz()
+    let fastestHz: number | null = null
+    for (const st of waveBuffersRef.current.values()) {
+      if (st.freqHz && (fastestHz === null || st.freqHz > fastestHz)) fastestHz = st.freqHz
+    }
+    if (fastestHz === null) fastestHz = sim.getFastestFrequencyHz()
     if (fastestHz && fastestHz > 0) {
-      // ~8 samples per full cycle => ~10 crisp cycles visible across 80-sample window
       const ideal = Math.round(1e9 / (fastestHz * 8))
       return Math.max(10_000, Math.min(50_000_000, ideal))
     }
@@ -462,8 +503,8 @@ export default function App() {
         let sampled = false
         sim.advanceTo(sim.currentTimeNs + FRAME_MS * 1_000_000, 25_000, {
           intervalNs: sampleNs,
-          onSample: (_t, netStates) => {
-            pushWaveformNetStates(prev.netlist, netStates)
+          onSample: (t, netStates) => {
+            pushWaveformNetStates(prev.netlist, netStates, t)
             sampled = true
           },
         })
@@ -523,6 +564,7 @@ export default function App() {
     setPlaceTool(null)
     setPlacingBoard(false)
     setPlacingRail(false)
+    setPlacingProbe(false)
     setRemoving(false)
     setRemoveHover(null)
     setHeld(null)
@@ -577,6 +619,7 @@ export default function App() {
         }
         if (placingBoard) { setPlacingBoard(false); return }
         if (placingRail) { setPlacingRail(false); return }
+        if (placingProbe) { setPlacingProbe(false); return }
         if (removing) { setRemoving(false); setRemoveHover(null); return }
         if (placeTool) {
           if ((placeTool.kind === 'resistor' || placeTool.kind === 'led' || placeTool.kind === 'capacitor') && placeTool.start) {
@@ -610,7 +653,7 @@ export default function App() {
       removeEventListener('keydown', onKeyDown)
       removeEventListener('keyup', onKeyUp)
     }
-  }, [path, held, placingBoard, placingRail, selectedBoardId, removing, tool, placeTool, editingEeprom, simRunning, boards, wires, parts, powerPins, resistors, capacitors, pots, slideSwitches, leds])
+  }, [path, held, placingBoard, placingRail, placingProbe, selectedBoardId, removing, tool, placeTool, editingEeprom, simRunning, boards, wires, parts, powerPins, resistors, capacitors, pots, slideSwitches, leds])
 
   const toWorld = (e: React.PointerEvent): Pt => ({ x: (e.clientX - view.x) / view.k, y: (e.clientY - view.y) / view.k })
   const last = path[path.length - 1]
@@ -796,15 +839,34 @@ export default function App() {
 
   const eeproms = useMemo(() => parts.filter(isMemoryIC), [parts])
 
+  const probeLabelFor = (probe: LogicProbe): string => {
+    for (const part of parts) {
+      if (part instanceof DipIC) {
+        for (const pinDef of part.def.pins) {
+          if (same(part.pinHole(pinDef.pin), probe.pos)) {
+            return `CH${probe.channelNum} · ${part.def.id} ${pinDef.label}`
+          }
+        }
+      }
+    }
+    const h = holeAt(probe.pos, boards)
+    return h ? `CH${probe.channelNum} · ${h.boardId} (${h.localX},${h.localY})` : `CH${probe.channelNum}`
+  }
+
   const waveformChannels: WaveformChannel[] = useMemo(() => {
     void waveTick
-    return [...waveBuffersRef.current.entries()].map(([id, entry]) => ({
-      id,
-      label: entry.label,
-      samples: entry.buf.toArray(),
-      capacity: entry.buf.capacity,
-    }))
-  }, [waveTick])
+    return probes.map((probe) => {
+      const st = waveBuffersRef.current.get(probe.id)
+      return {
+        id: probe.id,
+        label: probeLabelFor(probe),
+        color: probe.color,
+        samples: st ? st.buf.toArray() : [],
+        capacity: WAVEFORM_CAPACITY,
+        freqHz: st?.freqHz ?? null,
+      }
+    })
+  }, [waveTick, probes, parts, boards])
 
   const analysisBundle = useMemo(() => {
     if (viewMode !== 'schematic' && !showDsaInspector) return null
@@ -1195,6 +1257,27 @@ export default function App() {
         if (e.button !== 0) return
         e.currentTarget.setPointerCapture(e.pointerId)
 
+        if (placingProbe) {
+          const p = toWorld(e)
+          const h = holeAt(p, boards)
+          if (h) {
+            const chNum = ++probeSeq
+            const color = PROBE_COLORS[(chNum - 1) % PROBE_COLORS.length]
+            const newProbe: LogicProbe = {
+              id: `probe-${chNum}`,
+              channelNum: chNum,
+              color,
+              pos: { x: h.x, y: h.y },
+            }
+            setProbes((ps) => [...ps, newProbe])
+            setPlacingProbe(false)
+            setShowWaveforms(true)
+            setWaveTick((t) => t + 1)
+          } else {
+            pan.current = { x: e.clientX, y: e.clientY }
+          }
+          return
+        }
         if (simRunning || removing) {
           pan.current = { x: e.clientX, y: e.clientY }
           return
@@ -1709,6 +1792,46 @@ export default function App() {
           {parts.map(drawPart)}
           {held && <g opacity={fits(held.part) ? 0.75 : 0.3}>{drawPart(held.part, -1)}</g>}
 
+          {/* Independent Logic Analyzer Probes clipped onto breadboard holes */}
+          {probes.map((probe) => (
+            <g
+              key={probe.id}
+              transform={`translate(${probe.pos.x} ${probe.pos.y})`}
+              className={removing ? 'cursor-pointer' : undefined}
+              onPointerDown={
+                removing
+                  ? (e) => {
+                      if (e.button !== 0) return
+                      e.stopPropagation()
+                      setProbes((ps) => ps.filter((x) => x.id !== probe.id))
+                      waveBuffersRef.current.delete(probe.id)
+                      setWaveTick((t) => t + 1)
+                    }
+                  : undefined
+              }
+            >
+              <circle r={0.55} fill={probe.color} fillOpacity={0.28} stroke={probe.color} strokeWidth={0.18} />
+              <circle r={0.22} fill={probe.color} />
+              <rect x={-1.15} y={-1.55} width={2.3} height={0.95} rx={0.25} fill="#0f172a" stroke={probe.color} strokeWidth={0.12} />
+              <text
+                y={-0.86}
+                textAnchor="middle"
+                fill={probe.color}
+                fontSize={0.58}
+                fontWeight={700}
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                CH{probe.channelNum}
+              </text>
+            </g>
+          ))}
+          {placingProbe && mouseHole && (
+            <g transform={`translate(${mouseHole.x} ${mouseHole.y})`} pointerEvents="none" opacity={0.85}>
+              <circle r={0.62} fill="#fbbf24" fillOpacity={0.25} stroke="#fbbf24" strokeWidth={0.18} strokeDasharray="0.4 0.3" />
+              <circle r={0.22} fill="#fbbf24" />
+            </g>
+          )}
+
           {/* Ghost previews for Power / Resistor / LED / Wire placement */}
           {placeTool?.kind === 'power' && mouseHole && free(mouseHole) && (
             <PowerPinView item={{ id: 'ghost', pos: mouseHole, level: placeTool.level }} ghost />
@@ -2193,17 +2316,39 @@ export default function App() {
           capacity={WAVEFORM_CAPACITY}
           timebase={waveTimebase}
           effectiveSampleNs={computeEffectiveSampleNs(simRef.current, waveTimebase)}
-          fastestHz={simRunning ? simRef.current.getFastestFrequencyHz() : null}
+          placingProbe={placingProbe}
+          onTogglePlaceProbe={() => {
+            const nextVal = !placingProbe
+            if (nextVal) clearTools()
+            setPlacingProbe(nextVal)
+          }}
           onChangeTimebase={(tb) => {
             setWaveTimebase(tb)
-            for (const entry of waveBuffersRef.current.values()) entry.buf.clear()
+            for (const st of waveBuffersRef.current.values()) {
+              st.buf.clear()
+              st.lastHigh = null
+              st.lastRiseNs = null
+            }
+            setWaveTick((t) => t + 1)
+          }}
+          onRemoveChannel={(id) => {
+            setProbes((ps) => ps.filter((p) => p.id !== id))
+            waveBuffersRef.current.delete(id)
             setWaveTick((t) => t + 1)
           }}
           onClear={() => {
-            for (const entry of waveBuffersRef.current.values()) entry.buf.clear()
+            for (const st of waveBuffersRef.current.values()) {
+              st.buf.clear()
+              st.lastHigh = null
+              st.lastRiseNs = null
+              st.freqHz = null
+            }
             setWaveTick((t) => t + 1)
           }}
-          onClose={() => setShowWaveforms(false)}
+          onClose={() => {
+            setPlacingProbe(false)
+            setShowWaveforms(false)
+          }}
         />
       )}
 
